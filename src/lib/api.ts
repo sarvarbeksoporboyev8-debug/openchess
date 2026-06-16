@@ -93,6 +93,8 @@ export const api = {
   // self-hosted observability
   clientLog: (message: string, stack: string, path: string) => req<{ ok: true }>("/api/clientlog", { method: "POST", body: JSON.stringify({ message, stack, path }) }).catch(() => ({ ok: true as const })),
   adminErrors: (kind?: string) => req<{ errors: any[] }>(`/api/admin/errors${kind ? `?kind=${kind}` : ""}`),
+  // import an external game (chess.com / lichess) for analysis
+  importGame: (url: string) => req<{ pgn: string; white: string; black: string; result: string; date?: string; site: string; url: string; ply?: number }>(`/api/import/game?url=${encodeURIComponent(url)}`),
 };
 
 /** best displayable rating: prefer blitz, else any with games, else 1500 */

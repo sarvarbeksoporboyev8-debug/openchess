@@ -6,3 +6,4 @@ worker/backups
 _reference
 test-results
 playwright-report
+*.tsbuildinfo

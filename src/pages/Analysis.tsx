@@ -3,12 +3,13 @@
 // FEN/PGN import + opening detection + accuracy. Uses InteractiveBoard for input
 // and the synchronous evalSync engine for instant evaluation.
 import { CSSProperties, useEffect, useReducer, useRef } from "react";
-import { Link } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 import InteractiveBoard from "../components/InteractiveBoard";
 import { ChessGame } from "../engine/chess";
 import type { MoveRecord } from "../engine/chess";
 import { bestMove, evalWhite, pv as pvLine } from "../engine/evalSync";
-import { color, font } from "../theme/tokens";
+import { api } from "../lib/api";
+import { color, font, gradient } from "../theme/tokens";
 
 const GLYPH: Record<string, string> = { K: "♚", Q: "♛", R: "♜", B: "♝", N: "♞", P: "♟" };
 const ANN_COLORS: Record<string, string> = { "??": "#e0726a", "?": "#e0976a", "?!": "#d8c46a", "!": "#86bd74", "!!": "#5ec2a8" };
@@ -56,6 +57,11 @@ function applySan(g: any, san: string) {
 export default function AnalysisPage() {
   const [, force] = useReducer((n) => n + 1, 0);
   const refresh = force;
+  const [sp] = useSearchParams();
+  const importInfo = useRef("");
+  const importErr = useRef("");
+  const importing = useRef(false);
+  const importField = useRef<HTMLInputElement | null>(null);
 
   const game = useRef<InstanceType<typeof ChessGame>>(new ChessGame());
   const moveLog = useRef<{ from: number; to: number; promo: string | null }[]>([]);
@@ -182,8 +188,8 @@ export default function AnalysisPage() {
       refresh();
     } catch {}
   };
-  const loadPgn = () => {
-    const raw = pgnField.current?.value || "";
+  const loadPgn = () => loadPgnText(pgnField.current?.value || "");
+  const loadPgnText = (raw: string) => {
     const txt = raw.replace(/\{[^}]*\}/g, " ").replace(/\([^)]*\)/g, " ").replace(/\d+\.(\.\.)?/g, " ").replace(/[+#!?]/g, "").replace(/\b(1-0|0-1|1\/2-1\/2|\*)\b/g, " ");
     const tokens = txt.split(/\s+/).filter(Boolean);
     const g = new ChessGame();
@@ -208,6 +214,21 @@ export default function AnalysisPage() {
       refresh();
     }
   };
+  const importGame = async (url: string) => {
+    const u = (url || "").trim();
+    if (!u) return;
+    importing.current = true; importErr.current = ""; importInfo.current = ""; refresh();
+    try {
+      const r = await api.importGame(u);
+      loadPgnText(r.pgn);
+      importInfo.current = `${r.white} vs ${r.black} · ${r.result} · ${r.site}`;
+      if (pgnField.current) pgnField.current.value = r.pgn;
+    } catch (e: any) { importErr.current = e.message || "Could not import that game"; }
+    finally { importing.current = false; refresh(); }
+  };
+  // deep-link: /analysis?import=<url> (or ?game=) auto-loads the game
+  useEffect(() => { const q = sp.get("import") || sp.get("game"); if (q) importGame(q); /* eslint-disable-next-line */ }, []);
+
   const copyFen = () => { try { navigator.clipboard.writeText(game.current.fen()); } catch {} };
   const copyPgn = () => {
     let s = "";
@@ -368,6 +389,16 @@ export default function AnalysisPage() {
         </section>
 
         <aside style={{ flex: "0 1 360px", minWidth: 300, width: "100%", maxWidth: 420, display: "flex", flexDirection: "column", gap: 12 }}>
+          {/* import a game from chess.com / lichess */}
+          <div style={{ ...card, padding: "13px 15px" }}>
+            <div style={{ fontSize: 11, color: color.textFaint, letterSpacing: ".04em", textTransform: "uppercase", marginBottom: 7 }}>Import game</div>
+            <form onSubmit={(e) => { e.preventDefault(); importGame(importField.current?.value || ""); }} style={{ display: "flex", gap: 6 }}>
+              <input ref={importField} placeholder="Paste a chess.com or lichess link" defaultValue={sp.get("import") || sp.get("game") || ""} spellCheck={false} style={{ flex: 1, minWidth: 0, background: color.inset, border: `1px solid ${color.border}`, borderRadius: 8, padding: "8px 10px", fontSize: 12, color: "#cfcfd6", outline: "none", fontFamily: font.mono }} />
+              <button type="submit" disabled={importing.current} style={{ padding: "0 14px", borderRadius: 8, background: gradient.accent, color: color.accentInk, fontSize: 12.5, fontWeight: 700, opacity: importing.current ? 0.6 : 1 }}>{importing.current ? "…" : "Import"}</button>
+            </form>
+            {importInfo.current && <div style={{ fontSize: 12, color: "#86a25e", marginTop: 7 }}>✓ {importInfo.current} — analysing below</div>}
+            {importErr.current && <div style={{ fontSize: 12, color: "#e0726a", marginTop: 7 }}>{importErr.current}</div>}
+          </div>
           <div style={{ ...card, overflow: "hidden" }}>
             <div style={{ display: "flex", alignItems: "center", gap: 10, padding: "13px 15px", borderBottom: `1px solid ${color.borderSoft}` }}>
               <div style={{ width: 32, height: 32, borderRadius: 8, background: "rgba(183,148,246,.13)", display: "flex", alignItems: "center", justifyContent: "center", fontSize: 15, color: color.accent }}>◳</div>

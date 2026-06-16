@@ -6,6 +6,7 @@ import { getCookie, setCookie, deleteCookie } from "hono/cookie";
 import { hashPassword, verifyPassword, newSessionToken, SESSION_TTL_MS } from "./auth";
 import { CATEGORIES, applyRatings } from "./ratings";
 import { ChessGame } from "../../src/engine/chess.js";
+import { decodeTcn } from "./tcn";
 
 export interface Env {
   DB: D1Database;
@@ -381,6 +382,56 @@ app.post("/api/lobby/cancel", async (c) => {
   const b = await c.req.json().catch(() => ({} as any));
   await lobby(c.env).fetch("https://lobby/", { method: "POST", body: JSON.stringify({ action: "cancel", seekId: b.seekId }) });
   return c.json({ ok: true });
+});
+
+// --- import & analyze an external game (chess.com / lichess) ---
+const algIdx = (a: string) => (8 - +a[1]) * 8 + (a.charCodeAt(0) - 97);
+const UA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124 Safari/537.36";
+
+app.get("/api/import/game", async (c) => {
+  if (!(await rateOk(c, "import", 30, 600000))) return tooMany(c);
+  const raw = (c.req.query("url") || "").trim();
+  if (!raw) return c.json({ error: "url required" }, 400);
+
+  try {
+    // chess.com — fetch the callback, decode TCN, replay to a clean PGN
+    const cc = raw.match(/chess\.com\/(?:[a-z]+\/)*(live|daily)\/(\d+)/i) || raw.match(/chess\.com\/.*?\/(\d{6,})/);
+    if (raw.includes("chess.com")) {
+      const type = cc && cc[1] && /live|daily/i.test(cc[1]) ? cc[1].toLowerCase() : "live";
+      const id = cc ? cc[cc.length - 1] : raw.match(/(\d{6,})/)?.[1];
+      if (!id) return c.json({ error: "could not find a game id in that chess.com link" }, 400);
+      const res = await fetch(`https://www.chess.com/callback/${type}/game/${id}`, { headers: { "User-Agent": UA, Accept: "application/json" } });
+      if (!res.ok) return c.json({ error: `chess.com returned ${res.status}` }, 502);
+      const data: any = await res.json();
+      const g = data.game || {};
+      const moves = decodeTcn(g.moveList || "");
+      if (!moves.length) return c.json({ error: "no moves found for that game" }, 404);
+      const game = new ChessGame();
+      const sans: string[] = [];
+      for (const m of moves) {
+        const rec = game.move(algIdx(m.from), algIdx(m.to), m.promotion ? m.promotion.toUpperCase() : null);
+        if (!rec) break;
+        sans.push(rec.san);
+      }
+      const pgn = sans.map((s, i) => (i % 2 === 0 ? `${i / 2 + 1}. ${s}` : s)).join(" ");
+      const h = g.pgnHeaders || {};
+      return c.json({ pgn, white: h.White || "White", black: h.Black || "Black", result: h.Result || "*", date: h.Date || "", site: "chess.com", url: raw, ply: sans.length });
+    }
+
+    // lichess — has a public PGN export
+    const lc = raw.match(/lichess\.org\/(\w{8})/);
+    if (lc) {
+      const res = await fetch(`https://lichess.org/game/export/${lc[1]}?clocks=false&evals=false&literate=false`, { headers: { Accept: "application/x-chess-pgn", "User-Agent": UA } });
+      if (!res.ok) return c.json({ error: `lichess returned ${res.status}` }, 502);
+      const pgn = await res.text();
+      const head = (k: string) => pgn.match(new RegExp(`\\[${k} "([^"]*)"`))?.[1] || "";
+      return c.json({ pgn, white: head("White") || "White", black: head("Black") || "Black", result: head("Result") || "*", date: head("Date"), site: "lichess", url: raw });
+    }
+
+    return c.json({ error: "unsupported link — paste a chess.com or lichess game URL" }, 400);
+  } catch (e: any) {
+    return c.json({ error: "could not fetch that game" }, 502);
+  }
 });
 
 // --- watch: list in-progress live games ---

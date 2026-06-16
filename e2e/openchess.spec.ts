@@ -53,6 +53,12 @@ test("analysis shows the engine line", async ({ page }) => {
   await expect(page.getByText(/OpenChess Cloud/)).toBeVisible();
 });
 
+test("import & analyze a chess.com game from its link", async ({ page }) => {
+  await page.goto("/analysis?import=" + encodeURIComponent("https://www.chess.com/game/live/170003695660"));
+  await expect(page.getByText(/SarvarbekSoporboev2003 vs MasBlorokMadu/)).toBeVisible({ timeout: 20000 });
+  await expect.poll(async () => page.locator(".ocmv").count(), { timeout: 20000 }).toBeGreaterThan(20); // full game loaded into the board
+});
+
 test("puzzles loads a board", async ({ page }) => {
   await page.goto("/puzzles");
   await expect(page.locator('div[style*="aspect-ratio"]').first()).toBeVisible();
