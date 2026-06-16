@@ -133,7 +133,7 @@ export default function AnalysisPage() {
     const seq = ++evalSeq.current;
     if (evalTimer.current) clearTimeout(evalTimer.current);
     evalTimer.current = setTimeout(() => {
-      engineAnalyze(fen, 14).then((r) => {
+      engineAnalyze(fen, { movetime: 600 }).then((r) => {
         if (seq !== evalSeq.current) return; // a newer position superseded this
         analysis.current = { score: r.cp, mateIn: r.mateIn, move: r.best ? { from: r.best.from, to: r.best.to } : null, pv: uciToSan(fen, r.pvUci) };
         refresh();
@@ -194,7 +194,7 @@ export default function AnalysisPage() {
     for (const mv of moveLog.current) { g.move(mv.from, mv.to, mv.promo ? mv.promo.toUpperCase() : null); positions.push(g.fen()); }
     const evals: number[] = [];
     for (let i = 0; i < positions.length; i++) {
-      const r = await engineAnalyze(positions[i], 12);
+      const r = await engineAnalyze(positions[i], { movetime: 120 }); // bounded per-move time so the bulk pass can't stall
       evals.push(r.mateIn != null ? (r.mateIn > 0 ? 100000 : -100000) : r.cp);
       progress.current = `${i + 1}/${positions.length}`;
       refresh();

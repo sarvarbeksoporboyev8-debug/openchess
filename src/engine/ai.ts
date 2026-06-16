@@ -41,7 +41,16 @@ function ensureSf(): Promise<Worker> {
       const w = new Worker("/engine/stockfish.wasm.js");
       let done = false;
       const onMsg = (e: MessageEvent) => {
-        if (String(e.data || "").includes("uciok")) { done = true; w.removeEventListener("message", onMsg); sf = w; resolve(w); }
+        if (String(e.data || "").includes("uciok")) {
+          done = true;
+          w.removeEventListener("message", onMsg);
+          // Contempt biases eval toward the side-to-move; left on, the eval flips
+          // sign every ply and full-game analysis flags every move. Turn it off.
+          w.postMessage("setoption name Contempt value 0");
+          w.postMessage("setoption name Skill Level value 20");
+          sf = w;
+          resolve(w);
+        }
       };
       w.addEventListener("message", onMsg);
       w.addEventListener("error", () => { if (!done) reject(new Error("stockfish failed to load")); });
@@ -91,7 +100,9 @@ export async function evaluate(fen: string): Promise<number> {
 // ---------- Stockfish analysis (eval bar / PV / best move) ----------
 export interface Analysis { cp: number; mateIn: number | null; best: BestMove; pvUci: string[] }
 
-function sfAnalyze(fen: string, depth: number): Promise<Analysis> {
+export interface Limit { depth?: number; movetime?: number }
+
+function sfAnalyze(fen: string, limit: Limit): Promise<Analysis> {
   return new Promise(async (resolve, reject) => {
     let w: Worker;
     try { w = await ensureSf(); } catch (e) { return reject(e); }
@@ -110,17 +121,20 @@ function sfAnalyze(fen: string, depth: number): Promise<Analysis> {
         resolve({ cp: turnBlack ? -cp : cp, mateIn: mate == null ? null : turnBlack ? -mate : mate, best: parseUci(line.split(/\s+/)[1]), pvUci: pv });
       }
     };
-    const to = setTimeout(() => { w.removeEventListener("message", onMsg); reject(new Error("analyze timeout")); }, 20000);
+    // bounded so complex positions can't stall the queue
+    const go = limit.movetime ? "movetime " + limit.movetime : "depth " + (limit.depth || 14);
+    const cap = (limit.movetime || 6000) + 6000;
+    const to = setTimeout(() => { w.removeEventListener("message", onMsg); reject(new Error("analyze timeout")); }, cap);
     w.addEventListener("message", onMsg);
     w.postMessage("setoption name Skill Level value 20"); // full strength for analysis
     w.postMessage("position fen " + fen);
-    w.postMessage("go depth " + depth);
+    w.postMessage("go " + go);
   });
 }
 
 /** Stockfish analysis of a position: White-POV centipawns, mate distance, best move, PV (UCI). */
-export async function analyze(fen: string, depth = 14): Promise<Analysis> {
-  const run = sfQueue.then(() => sfAnalyze(fen, depth));
+export async function analyze(fen: string, limit: Limit = { movetime: 400 }): Promise<Analysis> {
+  const run = sfQueue.then(() => sfAnalyze(fen, limit));
   sfQueue = run.catch(() => {});
   try {
     return await run;
