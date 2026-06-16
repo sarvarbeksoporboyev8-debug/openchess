@@ -1,0 +1,8 @@
+node_modules
+dist
+.wrangler
+*.local
+worker/backups
+_reference
+test-results
+playwright-report

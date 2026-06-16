@@ -1,0 +1,218 @@
+// Online (human vs human) game — authoritative client.
+// All state comes from the GameRoom DO over WebSocket; the local ChessGame is
+// rebuilt from the server FEN purely for rendering + legal-move generation on input.
+import { CSSProperties, useEffect, useReducer, useRef } from "react";
+import { useParams, useSearchParams, Link } from "react-router-dom";
+import InteractiveBoard from "../components/InteractiveBoard";
+import { ChessGame } from "../engine/chess";
+import { GameSocket, LiveState } from "../lib/online";
+import { useSession } from "../lib/session";
+import { color, font } from "../theme/tokens";
+
+const GLYPH: Record<string, string> = { K: "♚", Q: "♛", R: "♜", B: "♝", N: "♞", P: "♟" };
+type Side = "w" | "b";
+
+export default function OnlineGame() {
+  const { gameId } = useParams();
+  const [sp] = useSearchParams();
+  const { user } = useSession();
+  const [, force] = useReducer((n) => n + 1, 0);
+
+  const spectator = !sp.get("color");
+  const myColor: Side = sp.get("color") === "black" ? "b" : "w";
+  const tc = sp.get("tc") || "5+3";
+  const rated = sp.get("rated") === "1";
+  const tid = sp.get("tid");
+  const ratingDelta = useRef<{ white: number; black: number } | null>(null);
+
+  const sock = useRef<GameSocket | null>(null);
+  const state = useRef<LiveState | null>(null);
+  const game = useRef<InstanceType<typeof ChessGame> | null>(null);
+  const promo = useRef<{ from: number; to: number } | null>(null);
+  const chat = useRef<{ name: string; text: string }[]>([]);
+  const toast = useRef<string>("");
+  const chatField = useRef<HTMLInputElement | null>(null);
+
+  // local clock smoothing
+  const clockBase = useRef<{ w: number; b: number }>({ w: 0, b: 0 });
+  const clockStamp = useRef<number>(0);
+
+  useEffect(() => {
+    if (!gameId) return;
+    const name = user?.username || "Guest";
+    const role = spectator ? "spectator" : myColor === "w" ? "white" : "black";
+    sock.current = new GameSocket(gameId, role, name, tc, {
+      onState: (s) => {
+        state.current = s;
+        game.current = new ChessGame(s.fen);
+        clockBase.current = s.clock;
+        clockStamp.current = Date.now();
+        force();
+      },
+      onChat: (n, t) => { chat.current.push({ name: n, text: t }); force(); },
+      onReject: (r) => { toast.current = r; force(); setTimeout(() => { toast.current = ""; force(); }, 1500); },
+      onRating: (d) => { ratingDelta.current = d; force(); },
+    }, rated, tid);
+    const tick = setInterval(force, 250);
+    return () => { sock.current?.close(); clearInterval(tick); };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [gameId]);
+
+  const liveClock = (c: Side): number => {
+    const s = state.current;
+    if (!s) return 0;
+    if (s.status !== "active") return clockBase.current[c];
+    const elapsed = Date.now() - clockStamp.current;
+    return Math.max(0, s.active === c ? clockBase.current[c] - elapsed : clockBase.current[c]);
+  };
+  const fmtClock = (ms: number) => {
+    const sec = ms / 1000;
+    if (sec >= 20) { const m = Math.floor(sec / 60), ss = Math.floor(sec % 60); return m + ":" + String(ss).padStart(2, "0"); }
+    return sec.toFixed(1);
+  };
+
+  const s = state.current;
+  const g = game.current;
+  if (!s || !g) {
+    return <main style={{ flex: 1, display: "flex", alignItems: "center", justifyContent: "center", color: color.textMute }}>Connecting to game…</main>;
+  }
+
+  const myTurn = !spectator && s.status === "active" && s.active === myColor;
+  const interactive = myTurn && !promo.current;
+  const checkSq = g.inCheck() ? g.findKing(g.turn) : -1;
+  const getTargets = (sq: number) => g.legalMovesFrom(sq).map((m) => m.to);
+
+  function onMove(from: number, to: number) {
+    const piece = g!.board[from];
+    if (!piece) return;
+    const rank = (to / 8) | 0;
+    if (piece.toUpperCase() === "P" && (rank === 0 || rank === 7)) { promo.current = { from, to }; force(); return; }
+    sock.current?.move(from, to);
+  }
+  function pickPromo(p: string) {
+    if (!promo.current) return;
+    const { from, to } = promo.current;
+    promo.current = null;
+    sock.current?.move(from, to, p);
+    force();
+  }
+
+  const orientation = myColor === "w" ? "white" : "black";
+  const bottomColor: Side = myColor;
+  const topColor: Side = myColor === "w" ? "b" : "w";
+  const nameOf = (c: Side) => (c === "w" ? s.white : s.black) || "—";
+
+  const r = s.result;
+  let resultTitle = "", resultReason = "";
+  if (s.status === "over" && r) {
+    const reasons: Record<string, string> = { checkmate: "by checkmate", time: "on time", resign: "by resignation", stalemate: "Stalemate", material: "Insufficient material", threefold: "Threefold repetition", fifty: "Fifty-move rule", agreement: "Draw by agreement" };
+    if (r.winner === null) resultTitle = "Draw";
+    else resultTitle = r.winner === myColor ? "You won" : "You lost";
+    resultReason = reasons[r.reason] || r.reason;
+  }
+
+  const cardStyle = (active: boolean): CSSProperties => ({ display: "flex", alignItems: "center", gap: 12, padding: "8px 12px", borderRadius: 12, background: active ? "rgba(183,148,246,.07)" : color.surface, border: `1px solid ${active ? "rgba(183,148,246,.32)" : color.border}` });
+  const clockStyle = (active: boolean, low: boolean): CSSProperties => ({ fontFamily: font.mono, fontSize: 26, fontWeight: 600, padding: "6px 14px", borderRadius: 10, minWidth: 92, textAlign: "center", background: active ? "#2b2b35" : color.surfaceAlt, color: low ? "#e87878" : active ? "#fff" : color.textMute, border: `1px solid ${active ? "rgba(183,148,246,.35)" : color.border}` });
+  const PlayerCard = ({ c }: { c: Side }) => (
+    <div style={cardStyle(s.status === "active" && s.active === c)}>
+      <div style={{ width: 40, height: 40, borderRadius: 10, display: "flex", alignItems: "center", justifyContent: "center", fontSize: 18, fontWeight: 700, background: "linear-gradient(135deg,#2e2e38,#222229)", color: "#cdb8f5", border: `1px solid ${color.border}` }}>{(nameOf(c)[0] || "?").toUpperCase()}</div>
+      <div style={{ flex: 1, minWidth: 0 }}>
+        <div style={{ fontSize: 15, fontWeight: 600, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{nameOf(c)}{!spectator && c === myColor ? " (you)" : ""}</div>
+      </div>
+      <div style={clockStyle(s.status === "active" && s.active === c, liveClock(c) < 20000)}>{fmtClock(liveClock(c))}</div>
+    </div>
+  );
+
+  const rows = [];
+  for (let i = 0; i < s.sans.length; i += 2) rows.push({ num: i / 2 + 1, w: s.sans[i], b: s.sans[i + 1] });
+
+  return (
+    <main style={{ flex: 1, display: "flex", justifyContent: "center", padding: "22px 18px 40px", width: "100%" }}>
+      <div style={{ display: "flex", flexWrap: "wrap", gap: 22, width: "100%", maxWidth: 1100, alignItems: "flex-start", justifyContent: "center" }}>
+        <section style={{ flex: "1 1 440px", minWidth: 300, maxWidth: "min(720px, calc(100vh - 222px))", display: "flex", flexDirection: "column", gap: 8 }}>
+          <PlayerCard c={topColor} />
+          <InteractiveBoard
+            board={g.board}
+            orientation={orientation}
+            interactive={interactive}
+            humanColor={spectator ? null : myColor}
+            humanTurn={myTurn}
+            getTargets={getTargets}
+            onMove={onMove}
+            lastMove={s.lastMove}
+            checkSquare={checkSq}
+          >
+            {promo.current && (
+              <div onClick={() => { promo.current = null; force(); }} style={{ position: "absolute", inset: 0, background: "rgba(10,10,13,.6)", display: "flex", alignItems: "center", justifyContent: "center", backdropFilter: "blur(3px)", zIndex: 25, borderRadius: 7 }}>
+                <div style={{ background: "#23232c", border: `1px solid ${color.borderStrong}`, borderRadius: 16, padding: 18, display: "flex", gap: 8 }}>
+                  {["Q", "R", "B", "N"].map((t) => (
+                    <button key={t} onClick={(e) => { e.stopPropagation(); pickPromo(t); }} style={{ width: 54, height: 54, borderRadius: 12, background: "#2c2c36", border: `1px solid ${color.border}`, fontSize: 33, color: "#f3f1ec", WebkitTextStroke: "1.1px #4a4a4a" }}>{GLYPH[t]}</button>
+                  ))}
+                </div>
+              </div>
+            )}
+            {s.status === "over" && r && (
+              <div style={{ position: "absolute", inset: 0, background: "rgba(11,11,14,.72)", display: "flex", alignItems: "center", justifyContent: "center", backdropFilter: "blur(4px)", zIndex: 25, borderRadius: 7, padding: 16 }}>
+                <div style={{ background: "#1d1d25", border: `1px solid ${color.borderStrong}`, borderRadius: 18, padding: "26px", width: 280, textAlign: "center", boxShadow: "0 24px 70px rgba(0,0,0,.6)" }}>
+                  <div style={{ fontSize: 24, fontWeight: 800 }}>{resultTitle}</div>
+                  <div style={{ fontSize: 14, color: color.textDim, marginTop: 4 }}>{resultReason}</div>
+                  {rated && ratingDelta.current && !spectator && (() => {
+                    const d = myColor === "w" ? ratingDelta.current.white : ratingDelta.current.black;
+                    return <div style={{ marginTop: 8, fontSize: 15, fontWeight: 700, fontFamily: font.mono, color: d > 0 ? "#a3c168" : d < 0 ? "#d98b80" : color.textDim }}>{d > 0 ? "+" : ""}{d} rating</div>;
+                  })()}
+                  <Link to="/" style={{ display: "block", marginTop: 18, height: 44, lineHeight: "44px", borderRadius: 11, background: "linear-gradient(140deg,#bda1f7,#9a73ef)", color: color.accentInk, fontWeight: 700, fontSize: 15 }}>Back to lobby</Link>
+                </div>
+              </div>
+            )}
+          </InteractiveBoard>
+          <PlayerCard c={bottomColor} />
+        </section>
+
+        <aside style={{ flex: "0 1 320px", minWidth: 280, width: "100%", maxWidth: 380, display: "flex", flexDirection: "column", gap: 12 }}>
+          <div style={{ background: color.surface, border: `1px solid ${color.border}`, borderRadius: 14, overflow: "hidden" }}>
+            <div style={{ padding: "12px 15px", borderBottom: `1px solid ${color.borderSoft}`, display: "flex", justifyContent: "space-between", fontSize: 13.5, fontWeight: 700 }}>
+              <span>Live game · {s.tc}</span>
+              <span style={{ color: color.textMute, fontWeight: 500, fontSize: 12.5 }}>{s.status === "active" ? "in progress" : s.status === "waiting" ? "waiting…" : "finished"}</span>
+            </div>
+            <div style={{ height: 220, overflowY: "auto", padding: "6px 10px" }}>
+              {rows.length === 0 ? (
+                <div style={{ padding: "22px 12px", textAlign: "center", color: "#5e5e68", fontSize: 13 }}>No moves yet.</div>
+              ) : rows.map((row) => (
+                <div key={row.num} style={{ display: "grid", gridTemplateColumns: "32px 1fr 1fr", fontSize: 13.5, fontFamily: font.mono, padding: "3px 0" }}>
+                  <span style={{ color: "#5e5e68", textAlign: "right", paddingRight: 9 }}>{row.num}.</span>
+                  <span>{row.w}</span>
+                  <span>{row.b || ""}</span>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          {spectator ? (
+            <div style={{ background: color.surface, border: `1px solid ${color.border}`, borderRadius: 11, padding: "11px 14px", fontSize: 13, color: color.textMute, textAlign: "center" }}>👁 Spectating · {s.spectators ?? 0} watching</div>
+          ) : (
+            <div style={{ display: "flex", gap: 8 }}>
+              <button className="ocghost" onClick={() => sock.current?.offerDraw()} disabled={s.status !== "active"} style={{ flex: 1, height: 44, borderRadius: 11, background: s.drawOffer === topColor ? "rgba(183,148,246,.16)" : color.surface, border: `1px solid ${color.border}`, color: "#c3c3cb", fontWeight: 600, fontSize: 13.5 }}>{s.drawOffer === topColor ? "Draw offered" : "Offer draw"}</button>
+              <button className="ocghost" onClick={() => sock.current?.resign()} disabled={s.status !== "active"} style={{ flex: 1, height: 44, borderRadius: 11, background: color.surface, border: `1px solid ${color.border}`, color: "#c3c3cb", fontWeight: 600, fontSize: 13.5 }}>Resign</button>
+            </div>
+          )}
+
+          <div style={{ background: color.surface, border: `1px solid ${color.border}`, borderRadius: 14, display: "flex", flexDirection: "column", overflow: "hidden" }}>
+            <div style={{ padding: "11px 15px", borderBottom: `1px solid ${color.borderSoft}`, fontSize: 12.5, fontWeight: 600, color: color.textDim }}>Chat</div>
+            <div style={{ height: 120, overflowY: "auto", padding: "10px 14px", display: "flex", flexDirection: "column", gap: 6 }}>
+              {chat.current.map((m, i) => (
+                <div key={i} style={{ fontSize: 13 }}><span style={{ fontWeight: 600, color: color.accent }}>{m.name}</span><span style={{ color: "#c3c3cb" }}> {m.text}</span></div>
+              ))}
+            </div>
+            <form onSubmit={(e) => { e.preventDefault(); const t = (chatField.current?.value || "").trim(); if (t) { sock.current?.chat(t); if (chatField.current) chatField.current.value = ""; } }} style={{ borderTop: `1px solid ${color.borderSoft}` }}>
+              <input ref={chatField} placeholder="Say something…" maxLength={200} style={{ width: "100%", background: "transparent", border: "none", outline: "none", padding: "11px 14px", fontSize: 13, color: color.text }} />
+            </form>
+          </div>
+        </aside>
+      </div>
+
+      {toast.current && (
+        <div style={{ position: "fixed", bottom: 24, left: "50%", transform: "translateX(-50%)", background: "rgba(200,90,80,.92)", color: "#fff", padding: "10px 18px", borderRadius: 10, fontSize: 13.5, fontWeight: 600, zIndex: 70 }}>{toast.current}</div>
+      )}
+    </main>
+  );
+}

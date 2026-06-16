@@ -1,0 +1,52 @@
+name = "openchess-api"
+main = "src/index.ts"
+compatibility_date = "2024-09-23"
+compatibility_flags = ["nodejs_compat"]
+account_id = "3e68b38dd23202c2d7c2e0b637f5d87b"
+
+# Cloudflare-native observability: persistent, searchable logs in the dashboard
+# (also `wrangler tail` for live tailing). No third-party service.
+[observability]
+enabled = true
+
+# D1 database
+[[d1_databases]]
+binding = "DB"
+database_name = "openchess"
+database_id = "2ac526f9-f946-4ddb-a2c2-633a96a3455a"
+migrations_dir = "migrations"
+
+# R2 bucket for avatars / PGN exports — enable once the API token has R2 perms:
+#   wrangler r2 bucket create openchess-assets   then uncomment:
+# [[r2_buckets]]
+# binding = "R2"
+# bucket_name = "openchess-assets"
+
+# Durable Objects: one live game room each, plus a global matchmaking lobby
+[[durable_objects.bindings]]
+name = "GAME_ROOM"
+class_name = "GameRoom"
+
+[[durable_objects.bindings]]
+name = "LOBBY"
+class_name = "Lobby"
+
+[[durable_objects.bindings]]
+name = "RATE_LIMITER"
+class_name = "RateLimiter"
+
+[[durable_objects.bindings]]
+name = "ARENA"
+class_name = "Arena"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["GameRoom", "Lobby"]
+
+[[migrations]]
+tag = "v2"
+new_sqlite_classes = ["RateLimiter"]
+
+[[migrations]]
+tag = "v3"
+new_sqlite_classes = ["Arena"]

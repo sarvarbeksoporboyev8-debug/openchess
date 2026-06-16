@@ -1,0 +1,272 @@
+// GameRoom Durable Object — one authoritative live game.
+//
+// Durability (C1): uses the Hibernatable WebSocket API so sockets survive DO
+// hibernation/eviction, and persists all game state to DO storage (rebuilding
+// the ChessGame from the move log on wake). Clocks are timestamp-based, so they
+// stay correct across hibernation; flag-fall and abandonment are enforced by a
+// DO alarm. Reused ChessGame engine = single source of truth for rules.
+import { ChessGame } from "../../../src/engine/chess.js";
+import type { Env } from "../index";
+import { applyRatings, tcCategory } from "../ratings";
+
+type Color = "w" | "b";
+const GRACE_MS = 30000; // disconnect grace before abandonment
+
+interface State {
+  gameId: string;
+  white: string | null;
+  black: string | null;
+  whiteId: number | null;
+  blackId: number | null;
+  tc: string;
+  rated: boolean;
+  base: number;
+  inc: number;
+  moveLog: { from: number; to: number; promo: string | null }[];
+  clock: { w: number; b: number };
+  active: Color;
+  lastTs: number;
+  status: "waiting" | "active" | "over";
+  result: { winner: Color | null; reason: string } | null;
+  lastMove: { from: number; to: number } | null;
+  drawOffer: Color | null;
+  abandon: { color: Color; deadline: number } | null;
+  tid: number | null; // tournament id (arena game) — results report to the Arena DO
+}
+
+function freshState(): State {
+  return { gameId: "", white: null, black: null, whiteId: null, blackId: null, tc: "5+3", rated: false, base: 300000, inc: 3000, moveLog: [], clock: { w: 300000, b: 300000 }, active: "w", lastTs: 0, status: "waiting", result: null, lastMove: null, drawOffer: null, abandon: null, tid: null };
+}
+function parseTc(tc: string): { base: number; inc: number } {
+  const m = /^(\d+)\+(\d+)$/.exec(tc || "5+3");
+  return { base: (m ? +m[1] : 5) * 60000, inc: (m ? +m[2] : 3) * 1000 };
+}
+
+export class GameRoom {
+  private st: State = freshState();
+  private game: any = new ChessGame();
+
+  constructor(private state: DurableObjectState, private env: Env) {
+    this.state.blockConcurrencyWhile(async () => {
+      const saved = await this.state.storage.get<State>("st");
+      if (saved) { this.st = saved; this.rebuild(); }
+    });
+  }
+
+  private rebuild() {
+    this.game = new ChessGame();
+    for (const mv of this.st.moveLog) this.game.move(mv.from, mv.to, mv.promo ? mv.promo.toUpperCase() : null);
+  }
+  private save() { return this.state.storage.put("st", this.st); }
+
+  async fetch(req: Request): Promise<Response> {
+    const url = new URL(req.url);
+    const parts = url.pathname.split("/");
+    const gi = parts.indexOf("game");
+    if (gi >= 0 && parts[gi + 1] && !this.st.gameId) this.st.gameId = parts[gi + 1];
+
+    if (url.pathname.endsWith("/state")) return new Response(JSON.stringify(this.snapshot()), { headers: { "content-type": "application/json" } });
+    if (req.headers.get("Upgrade") !== "websocket") return new Response("expected websocket", { status: 426 });
+
+    const role = url.searchParams.get("role") || "spectator";
+    const name = url.searchParams.get("name") || "Guest";
+    const uidStr = url.searchParams.get("uid");
+    const uid = uidStr ? Number(uidStr) || null : null; // trusted: worker set it from the session
+    const tc = url.searchParams.get("tc");
+    if (tc && this.st.status === "waiting") this.st.tc = tc.replace(/ /g, "+");
+    const ratedQ = url.searchParams.get("rated");
+    if (ratedQ != null && this.st.status === "waiting") this.st.rated = ratedQ === "1" || ratedQ === "true";
+    const tidQ = url.searchParams.get("tid");
+    if (tidQ && this.st.status === "waiting") this.st.tid = Number(tidQ) || null;
+
+    const pair = new WebSocketPair();
+    const client = pair[0], server = pair[1];
+    this.state.acceptWebSocket(server);
+
+    // claim a seat (or reconnect to an existing one); spectate otherwise
+    let assigned: "white" | "black" | "spectator" = "spectator";
+    if (role === "white" && (!this.st.white || this.st.white === name)) { this.st.white = name; if (uid != null) this.st.whiteId = uid; assigned = "white"; }
+    else if (role === "black" && (!this.st.black || this.st.black === name)) { this.st.black = name; if (uid != null) this.st.blackId = uid; assigned = "black"; }
+    server.serializeAttachment({ role: assigned, name });
+
+    // a reconnect of the abandoning side cancels the abandonment timer
+    const myColor: Color | null = assigned === "white" ? "w" : assigned === "black" ? "b" : null;
+    if (myColor && this.st.abandon && this.st.abandon.color === myColor) { this.st.abandon = null; this.armAlarm(); }
+
+    await this.save();
+    if (this.st.white && this.st.black && this.st.status === "waiting") this.startGame();
+
+    server.send(JSON.stringify({ type: "init", role: assigned, ...this.snapshot() }));
+    this.broadcastPresence();
+    return new Response(null, { status: 101, webSocket: client });
+  }
+
+  private startGame() {
+    const { base, inc } = parseTc(this.st.tc);
+    this.st.base = base; this.st.inc = inc;
+    this.game = new ChessGame();
+    this.st.moveLog = [];
+    this.st.clock = { w: base, b: base };
+    this.st.active = "w";
+    this.st.lastTs = Date.now();
+    this.st.status = "active";
+    this.st.result = null;
+    this.save();
+    this.armAlarm();
+    this.broadcast({ type: "start", ...this.snapshot() });
+    if (this.st.gameId) this.env.DB.prepare("INSERT OR REPLACE INTO games_live (id, white, black, tc, started_at) VALUES (?,?,?,?,?)").bind(this.st.gameId, this.st.white, this.st.black, this.st.tc, Date.now()).run().catch(() => {});
+  }
+
+  private effectiveClock() {
+    if (this.st.status !== "active") return { ...this.st.clock };
+    const e = Date.now() - this.st.lastTs;
+    return { w: this.st.active === "w" ? Math.max(0, this.st.clock.w - e) : this.st.clock.w, b: this.st.active === "b" ? Math.max(0, this.st.clock.b - e) : this.st.clock.b };
+  }
+
+  private armAlarm() {
+    const deadlines: number[] = [];
+    if (this.st.status === "active") deadlines.push(this.st.lastTs + this.st.clock[this.st.active]);
+    if (this.st.abandon) deadlines.push(this.st.abandon.deadline);
+    if (deadlines.length) this.state.storage.setAlarm(Math.min(...deadlines));
+    else this.state.storage.deleteAlarm();
+  }
+
+  async alarm() {
+    // abandonment first
+    if (this.st.abandon && Date.now() >= this.st.abandon.deadline) {
+      const color = this.st.abandon.color;
+      if (!this.connected(color)) { this.end(color === "w" ? "b" : "w", "abandon"); return; }
+      this.st.abandon = null; await this.save();
+    }
+    if (this.st.status === "active") {
+      const eff = this.effectiveClock();
+      if (eff[this.st.active] <= 0) { this.end(this.st.active === "w" ? "b" : "w", "time"); return; }
+    }
+    this.armAlarm();
+  }
+
+  private roleOf(ws: WebSocket): string {
+    try { return (ws.deserializeAttachment() || {}).role || "spectator"; } catch { return "spectator"; }
+  }
+  private connected(color: Color, except?: WebSocket): boolean {
+    const want = color === "w" ? "white" : "black";
+    return this.state.getWebSockets().some((s) => s !== except && this.roleOf(s) === want);
+  }
+
+  async webSocketMessage(ws: WebSocket, raw: any) {
+    let msg: any;
+    try { msg = JSON.parse(raw); } catch { return; }
+    const role = this.roleOf(ws);
+    const myColor: Color | null = role === "white" ? "w" : role === "black" ? "b" : null;
+
+    if (msg.t === "chat") { this.broadcast({ type: "chat", name: (ws.deserializeAttachment() || {}).name || "?", text: String(msg.text || "").slice(0, 200) }); return; }
+    if (this.st.status !== "active" || !myColor) return;
+
+    if (msg.t === "move") {
+      if (this.st.active !== myColor) { ws.send(JSON.stringify({ type: "reject", reason: "not your turn" })); return; }
+      const elapsed = Date.now() - this.st.lastTs;
+      if (this.st.clock[myColor] - elapsed <= 0) { this.end(myColor === "w" ? "b" : "w", "time"); return; }
+      const rec = this.game.move(msg.from, msg.to, msg.promo || null);
+      if (!rec) { ws.send(JSON.stringify({ type: "reject", reason: "illegal move" })); return; }
+      this.st.clock[myColor] = this.st.clock[myColor] - elapsed + this.st.inc;
+      this.st.active = myColor === "w" ? "b" : "w";
+      this.st.lastTs = Date.now();
+      this.st.moveLog.push({ from: msg.from, to: msg.to, promo: msg.promo || null });
+      this.st.lastMove = { from: msg.from, to: msg.to };
+      this.st.drawOffer = null;
+      await this.save();
+      this.broadcast({ type: "move", san: rec.san, ...this.snapshot() });
+      if (!this.checkEnd()) this.armAlarm();
+      return;
+    }
+    if (msg.t === "resign") { this.end(myColor === "w" ? "b" : "w", "resign"); return; }
+    if (msg.t === "draw") {
+      if (this.st.drawOffer && this.st.drawOffer !== myColor) { this.end(null, "agreement"); return; }
+      this.st.drawOffer = myColor; await this.save();
+      this.broadcast({ type: "draw-offer", by: myColor });
+    }
+  }
+
+  async webSocketClose(ws: WebSocket) {
+    const role = this.roleOf(ws);
+    const myColor: Color | null = role === "white" ? "w" : role === "black" ? "b" : null;
+    if (myColor && this.st.status === "active" && !this.connected(myColor, ws)) {
+      this.st.abandon = { color: myColor, deadline: Date.now() + GRACE_MS };
+      await this.save();
+      this.armAlarm();
+      this.broadcast({ type: "presence", white: this.st.white, black: this.st.black, spectators: this.spectators(), disconnected: myColor });
+    } else {
+      this.broadcastPresence();
+    }
+  }
+  async webSocketError() {}
+
+  private checkEnd(): boolean {
+    const g = this.game;
+    if (g.isCheckmate()) { this.end(g.turn === "w" ? "b" : "w", "checkmate"); return true; }
+    if (g.isStalemate()) { this.end(null, "stalemate"); return true; }
+    if (g.isInsufficient()) { this.end(null, "material"); return true; }
+    if (g.isThreefold()) { this.end(null, "threefold"); return true; }
+    if (g.isFiftyMove()) { this.end(null, "fifty"); return true; }
+    return false;
+  }
+
+  private end(winner: Color | null, reason: string) {
+    if (this.st.status === "over") return;
+    if (this.st.status === "active") this.st.clock = this.effectiveClock();
+    this.st.status = "over";
+    this.st.result = { winner, reason };
+    this.st.abandon = null;
+    this.state.storage.deleteAlarm();
+    this.save();
+    this.broadcast({ type: "end", ...this.snapshot() });
+    if (this.st.gameId) this.env.DB.prepare("DELETE FROM games_live WHERE id = ?").bind(this.st.gameId).run().catch(() => {});
+    this.persist();
+  }
+
+  private async persist() {
+    if (!this.st.white || !this.st.black) return;
+    const result = this.st.result!.winner === null ? "1/2-1/2" : this.st.result!.winner === "w" ? "1-0" : "0-1";
+    const pgn = this.game.history.map((h: any, i: number) => (i % 2 === 0 ? `${i / 2 + 1}. ${h.san}` : h.san)).join(" ");
+    const category = tcCategory(this.st.tc);
+    const rated = this.st.rated && this.st.whiteId != null && this.st.blackId != null;
+    try {
+      await this.env.DB.prepare(
+        "INSERT INTO games (white_id, black_id, white_name, black_name, result, termination, category, time_control, rated, pgn, fen_final, ply, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)"
+      ).bind(this.st.whiteId, this.st.blackId, this.st.white, this.st.black, result, this.st.result!.reason, category, this.st.tc, rated ? 1 : 0, pgn, this.game.fen(), this.game.history.length, Date.now()).run();
+    } catch {}
+    if (rated) {
+      try { const delta = await applyRatings(this.env.DB, this.st.whiteId!, this.st.blackId!, category, result); this.broadcast({ type: "rating", category, delta }); } catch {}
+    }
+    // tournament arena: report the result server-side (DO -> DO, authoritative)
+    if (this.st.tid && this.st.whiteId != null && this.st.blackId != null) {
+      try {
+        await this.env.ARENA.get(this.env.ARENA.idFromName("t:" + this.st.tid)).fetch("https://arena/", {
+          method: "POST",
+          body: JSON.stringify({ action: "report", tid: this.st.tid, whiteId: this.st.whiteId, blackId: this.st.blackId, winner: this.st.result!.winner }),
+        });
+      } catch {}
+    }
+  }
+
+  private spectators() { return this.state.getWebSockets().filter((s) => this.roleOf(s) === "spectator").length; }
+  private snapshot() {
+    return {
+      fen: this.game.fen(),
+      sans: this.game.history.map((h: any) => h.san),
+      clock: this.effectiveClock(),
+      status: this.st.status,
+      result: this.st.result,
+      white: this.st.white,
+      black: this.st.black,
+      tc: this.st.tc,
+      rated: this.st.rated,
+      active: this.st.active,
+      lastMove: this.st.lastMove,
+      drawOffer: this.st.drawOffer,
+      spectators: this.spectators(),
+    };
+  }
+  private broadcast(obj: unknown) { const s = JSON.stringify(obj); for (const ws of this.state.getWebSockets()) { try { ws.send(s); } catch {} } }
+  private broadcastPresence() { this.broadcast({ type: "presence", white: this.st.white, black: this.st.black, spectators: this.spectators() }); }
+}

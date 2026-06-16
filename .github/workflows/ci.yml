@@ -1,0 +1,39 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - run: npm ci
+
+      # type-check + production build (also catches TS errors)
+      - run: npm run build
+
+      # engine unit tests (perft, mate, FEN)
+      - run: npx vitest run
+
+      # integration suites against a local worker (rate limiting bypassed for CI)
+      - name: Integration suites
+        working-directory: worker
+        run: |
+          npx wrangler d1 migrations apply openchess --local
+          npx wrangler dev --local --port 8787 --var RL_OFF:1 > /tmp/worker.log 2>&1 &
+          for i in $(seq 1 40); do curl -sf http://localhost:8787/api/health >/dev/null && break; sleep 1; done
+          bash test/run-all.sh
+
+      # browser e2e against a local preview (client built to talk to the local worker)
+      - name: E2E (Playwright)
+        run: |
+          npx playwright install --with-deps chromium
+          VITE_API_BASE=http://localhost:8787 npm run build
+          npx vite preview --port 4173 > /tmp/preview.log 2>&1 &
+          for i in $(seq 1 30); do curl -sf http://localhost:4173/ >/dev/null && break; sleep 1; done
+          E2E_BASE=http://localhost:4173 npx playwright test

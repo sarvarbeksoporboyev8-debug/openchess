@@ -1,0 +1,89 @@
+// AI engine: real (classical) Stockfish WASM for vs-computer play, with the
+// built-in negamax worker as an automatic fallback (and for `evaluate`).
+// Stockfish runs as a classic Web Worker from /engine/ (served by Pages); no
+// external NNUE net, so it fits Pages' asset limits and needs no R2.
+
+type BestMove = { from: number; to: number; promotion?: string } | null;
+const sq = (s: string) => (8 - +s[1]) * 8 + (s.charCodeAt(0) - 97);
+const parseUci = (uci: string): BestMove => (!uci || uci === "(none)" ? null : { from: sq(uci.slice(0, 2)), to: sq(uci.slice(2, 4)), promotion: uci[4] ? uci[4].toUpperCase() : undefined });
+
+// ---------- negamax fallback worker (offline, always available) ----------
+let nmWorker: Worker | null = null;
+let nmSeq = 0;
+const nmPending = new Map<number, { resolve: (v: any) => void; reject: (e: any) => void }>();
+function nm(): Worker {
+  if (nmWorker) return nmWorker;
+  nmWorker = new Worker(new URL("./ai.worker.ts", import.meta.url), { type: "module" });
+  nmWorker.onmessage = (e: MessageEvent) => {
+    const { id, ok, error, ...rest } = e.data || {};
+    const p = nmPending.get(id);
+    if (!p) return;
+    nmPending.delete(id);
+    ok ? p.resolve(rest) : p.reject(new Error(error));
+  };
+  return nmWorker;
+}
+function nmCall(type: string, payload: Record<string, unknown>): Promise<any> {
+  const w = nm();
+  const id = ++nmSeq;
+  return new Promise((resolve, reject) => { nmPending.set(id, { resolve, reject }); w.postMessage({ id, type, ...payload }); });
+}
+
+// ---------- Stockfish ----------
+let sf: Worker | null = null;
+let sfReady: Promise<Worker> | null = null;
+let sfQueue: Promise<unknown> = Promise.resolve();
+
+function ensureSf(): Promise<Worker> {
+  if (sfReady) return sfReady;
+  sfReady = new Promise<Worker>((resolve, reject) => {
+    try {
+      const w = new Worker("/engine/stockfish.wasm.js");
+      let done = false;
+      const onMsg = (e: MessageEvent) => {
+        if (String(e.data || "").includes("uciok")) { done = true; w.removeEventListener("message", onMsg); sf = w; resolve(w); }
+      };
+      w.addEventListener("message", onMsg);
+      w.addEventListener("error", () => { if (!done) reject(new Error("stockfish failed to load")); });
+      w.postMessage("uci");
+      setTimeout(() => { if (!done) reject(new Error("stockfish load timeout")); }, 8000);
+    } catch (e) { reject(e as Error); }
+  });
+  return sfReady;
+}
+
+function sfBestMove(fen: string, level: number): Promise<BestMove> {
+  return new Promise(async (resolve, reject) => {
+    let w: Worker;
+    try { w = await ensureSf(); } catch (e) { return reject(e); }
+    const skill = Math.max(0, Math.min(20, (level - 1) * 3));       // 0..20
+    const depth = level <= 2 ? 6 : level <= 4 ? 10 : level <= 6 ? 14 : 18;
+    const onMsg = (e: MessageEvent) => {
+      const line = String(e.data || "");
+      if (line.startsWith("bestmove")) { w.removeEventListener("message", onMsg); clearTimeout(t); resolve(parseUci(line.split(/\s+/)[1])); }
+    };
+    const t = setTimeout(() => { w.removeEventListener("message", onMsg); reject(new Error("stockfish move timeout")); }, 15000);
+    w.addEventListener("message", onMsg);
+    w.postMessage("setoption name Skill Level value " + skill);
+    w.postMessage("position fen " + fen);
+    w.postMessage("go depth " + depth);
+  });
+}
+
+/** Best move for the side to move. Stockfish (level 1..8 → skill+depth); negamax on failure. */
+export async function bestMove(fen: string, level = 5): Promise<BestMove> {
+  const run = sfQueue.then(() => sfBestMove(fen, level)); // serialize Stockfish requests
+  sfQueue = run.catch(() => {});
+  try {
+    return await run;
+  } catch {
+    const { move } = await nmCall("bestmove", { fen, level });
+    return move ?? null;
+  }
+}
+
+/** Static evaluation in centipawns (negamax). */
+export async function evaluate(fen: string): Promise<number> {
+  const { cp } = await nmCall("evaluate", { fen });
+  return cp;
+}
