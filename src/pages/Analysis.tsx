@@ -1,13 +1,14 @@
 // Analysis board — ported from Analysis.dc.html.
 // Eval bar + engine line (PV) + best-move arrow + eval graph + move annotations +
 // FEN/PGN import + opening detection + accuracy. Uses InteractiveBoard for input
-// and the synchronous evalSync engine for instant evaluation.
+// and real Stockfish (engine ai.analyze) for eval bar / best-move arrow / PV and
+// the full-game "Request analysis" pass.
 import { CSSProperties, useEffect, useReducer, useRef } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import InteractiveBoard from "../components/InteractiveBoard";
 import { ChessGame } from "../engine/chess";
 import type { MoveRecord } from "../engine/chess";
-import { bestMove, evalWhite, pv as pvLine } from "../engine/evalSync";
+import { analyze as engineAnalyze } from "../engine/ai";
 import { api } from "../lib/api";
 import { color, font, gradient } from "../theme/tokens";
 
@@ -45,13 +46,30 @@ const OPENINGS: [string, string, string[]][] = [
   ["C30", "King's Gambit", ["e4", "e5", "f4"]],
 ];
 
-interface Analysis { score: number; move: { from: number; to: number } | null; mate: boolean; pv: string[] }
+interface Analysis { score: number; mateIn: number | null; move: { from: number; to: number } | null; pv: string[] }
 
 function applySan(g: any, san: string) {
   const clean = san.replace(/[+#]/g, "");
   const legal = g.legalMoves();
   for (const m of legal) if (g.sanFor(m, legal).replace(/[+#]/g, "") === clean) return g.move(m.from, m.to, m.promotion ? m.promotion.toUpperCase() : null);
   return null;
+}
+
+const aIdx = (a: string) => (8 - +a[1]) * 8 + (a.charCodeAt(0) - 97);
+// turn a UCI principal variation into SAN, replaying from a FEN
+function uciToSan(fen: string, pvUci: string[]): string[] {
+  const g = new ChessGame(fen);
+  const out: string[] = [];
+  for (const uci of pvUci.slice(0, 8)) {
+    const from = aIdx(uci.slice(0, 2)), to = aIdx(uci.slice(2, 4));
+    const promo = uci[4] ? uci[4].toUpperCase() : null;
+    const L = g.legalMoves();
+    const m = L.find((x: any) => x.from === from && x.to === to && (!x.promotion || x.promotion.toUpperCase() === (promo || "Q")));
+    if (!m) break;
+    out.push(g.sanFor(m, L));
+    g.move(m.from, m.to, m.promotion ? m.promotion.toUpperCase() : null);
+  }
+  return out;
 }
 
 export default function AnalysisPage() {
@@ -62,6 +80,10 @@ export default function AnalysisPage() {
   const importErr = useRef("");
   const importing = useRef(false);
   const importField = useRef<HTMLInputElement | null>(null);
+  const evalSeq = useRef(0);       // guards against stale async eval results
+  const evalTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const analyzing = useRef(false); // full-game pass in progress
+  const progress = useRef("");
 
   const game = useRef<InstanceType<typeof ChessGame>>(new ChessGame());
   const moveLog = useRef<{ from: number; to: number; promo: string | null }[]>([]);
@@ -81,7 +103,7 @@ export default function AnalysisPage() {
   const pgnField = useRef<HTMLTextAreaElement | null>(null);
 
   useEffect(() => {
-    evalByPly.current = [evalWhite(game.current).score];
+    evalByPly.current = [];
     analyze();
     refresh();
     const onKey = (e: KeyboardEvent) => {
@@ -104,11 +126,19 @@ export default function AnalysisPage() {
     if (viewPly.current === 0) return new ChessGame();
     return new ChessGame(game.current.history[viewPly.current - 1].fen);
   };
+  // live Stockfish eval of the displayed position (debounced; stale results discarded)
   function analyze() {
-    const g = displayGame();
-    if (!engineOn.current) { analysis.current = null; return; }
-    const r = bestMove(g, 2);
-    analysis.current = { score: r.score, move: r.move, mate: r.mate, pv: pvLine(g, 5) };
+    if (!engineOn.current) { analysis.current = null; refresh(); return; }
+    const fen = displayGame().fen();
+    const seq = ++evalSeq.current;
+    if (evalTimer.current) clearTimeout(evalTimer.current);
+    evalTimer.current = setTimeout(() => {
+      engineAnalyze(fen, 14).then((r) => {
+        if (seq !== evalSeq.current) return; // a newer position superseded this
+        analysis.current = { score: r.cp, mateIn: r.mateIn, move: r.best ? { from: r.best.from, to: r.best.to } : null, pv: uciToSan(fen, r.pvUci) };
+        refresh();
+      }).catch(() => {});
+    }, 120);
   }
 
   const getTargets = (sq: number) => game.current.legalMovesFrom(sq).map((m) => m.to);
@@ -131,7 +161,7 @@ export default function AnalysisPage() {
     moveLog.current.push({ from, to, promo: p });
     lastMove.current = { from, to };
     viewPly.current = null;
-    evalByPly.current.push(evalWhite(game.current).score);
+    evalByPly.current = [];
     annByPly.current = [];
     analyzed.current = false;
     analyze();
@@ -154,21 +184,36 @@ export default function AnalysisPage() {
     const frac = (e.clientX - rect.left) / rect.width;
     gotoPly(Math.max(0, Math.min(n, Math.round(frac * n))));
   };
-  const requestAnalysis = () => {
+  // full-game Stockfish pass: eval every ply → eval graph + blunder annotations
+  const requestAnalysis = async () => {
+    if (analyzing.current) return;
+    analyzing.current = true; progress.current = ""; refresh();
+    const positions: string[] = [];
     const g = new ChessGame();
-    evalByPly.current = [evalWhite(g).score];
-    for (const mv of moveLog.current) { g.move(mv.from, mv.to, mv.promo ? mv.promo.toUpperCase() : null); evalByPly.current.push(evalWhite(g).score); }
+    positions.push(g.fen());
+    for (const mv of moveLog.current) { g.move(mv.from, mv.to, mv.promo ? mv.promo.toUpperCase() : null); positions.push(g.fen()); }
+    const evals: number[] = [];
+    for (let i = 0; i < positions.length; i++) {
+      const r = await engineAnalyze(positions[i], 12);
+      evals.push(r.mateIn != null ? (r.mateIn > 0 ? 100000 : -100000) : r.cp);
+      progress.current = `${i + 1}/${positions.length}`;
+      refresh();
+    }
     const ann: string[] = [];
-    for (let k = 1; k < evalByPly.current.length; k++) {
-      const before = evalByPly.current[k - 1], after = evalByPly.current[k];
+    for (let k = 1; k < evals.length; k++) {
+      const before = Math.max(-2000, Math.min(2000, evals[k - 1]));
+      const after = Math.max(-2000, Math.min(2000, evals[k]));
       const moverWhite = game.current.history[k - 1].color === "w";
       const lossCp = moverWhite ? before - after : after - before;
       let glyph = "";
-      if (lossCp >= 250) glyph = "??"; else if (lossCp >= 110) glyph = "?"; else if (lossCp >= 55) glyph = "?!";
+      if (lossCp >= 300) glyph = "??"; else if (lossCp >= 150) glyph = "?"; else if (lossCp >= 70) glyph = "?!";
       ann[k - 1] = glyph;
     }
+    evalByPly.current = evals;
     annByPly.current = ann;
     analyzed.current = true;
+    analyzing.current = false;
+    progress.current = "";
     refresh();
   };
   const loadFen = () => {
@@ -181,7 +226,7 @@ export default function AnalysisPage() {
       moveLog.current = [];
       lastMove.current = null;
       viewPly.current = null;
-      evalByPly.current = [evalWhite(g).score];
+      evalByPly.current = [];
       annByPly.current = [];
       analyzed.current = false;
       analyze();
@@ -194,12 +239,10 @@ export default function AnalysisPage() {
     const tokens = txt.split(/\s+/).filter(Boolean);
     const g = new ChessGame();
     const log: { from: number; to: number; promo: string | null }[] = [];
-    const evals = [evalWhite(g).score];
     for (const tok of tokens) {
       const res = applySan(g, tok);
       if (!res) break;
       log.push({ from: res.from, to: res.to, promo: res.promotion });
-      evals.push(evalWhite(g).score);
     }
     if (log.length) {
       game.current = g;
@@ -207,7 +250,7 @@ export default function AnalysisPage() {
       const last = g.history[g.history.length - 1];
       lastMove.current = { from: last.from, to: last.to };
       viewPly.current = null;
-      evalByPly.current = evals;
+      evalByPly.current = [];
       annByPly.current = [];
       analyzed.current = false;
       analyze();
@@ -249,12 +292,6 @@ export default function AnalysisPage() {
     return { name: sans.length === 0 ? "Starting position" : bestName, eco: bestEco };
   };
 
-  const fmtEval = (score: number) => {
-    if (Math.abs(score) > 100000) return (score > 0 ? "" : "-") + "M";
-    const p = score / 100;
-    return (p > 0 ? "+" : p < 0 ? "−" : "") + Math.abs(p).toFixed(1);
-  };
-
   // ---- view ----
   const g = displayGame();
   const last = live() ? lastMove.current : viewPly.current === 0 ? null : (() => { const h = game.current.history[viewPly.current! - 1]; return { from: h.from, to: h.to }; })();
@@ -262,9 +299,9 @@ export default function AnalysisPage() {
   const interactive = live() && !promo.current;
   const an = analysis.current;
   const score = an ? an.score : 0;
-  const evalNum = engineOn.current ? fmtEval(score) : "–";
-  let fillPct = 50 + Math.max(-48, Math.min(48, (score / 1000) * 48));
-  if (Math.abs(score) > 100000) fillPct = score > 0 ? 98 : 2;
+  const mateIn = an ? an.mateIn : null;
+  const evalNum = !engineOn.current ? "–" : mateIn != null ? (mateIn > 0 ? "" : "-") + "M" + Math.abs(mateIn) : ((p) => (p > 0 ? "+" : p < 0 ? "−" : "") + Math.abs(p).toFixed(1))(score / 100);
+  let fillPct = mateIn != null ? (mateIn > 0 ? 98 : 2) : 50 + Math.max(-48, Math.min(48, (score / 1000) * 48));
   const whiteBottom = orientation.current === "white";
 
   // arrow coords
@@ -463,7 +500,7 @@ export default function AnalysisPage() {
           </div>
 
           <div style={{ display: "flex", gap: 8 }}>
-            <button className="ocbtn" onClick={requestAnalysis} style={{ flex: 1, height: 44, borderRadius: 11, background: "linear-gradient(140deg,#bda1f7,#9a73ef)", color: color.accentInk, fontWeight: 700, fontSize: 13.5 }}>{analyzed.current ? "Re-analyse game" : "Request analysis"}</button>
+            <button className="ocbtn" onClick={requestAnalysis} disabled={analyzing.current} style={{ flex: 1, height: 44, borderRadius: 11, background: "linear-gradient(140deg,#bda1f7,#9a73ef)", color: color.accentInk, fontWeight: 700, fontSize: 13.5, opacity: analyzing.current ? 0.7 : 1 }}>{analyzing.current ? `Analysing ${progress.current}…` : analyzed.current ? "Re-analyse game" : "Request analysis"}</button>
             <Link to="/game" className="ocghost" style={{ flex: 1, height: 44, ...card, borderRadius: 11, color: "#c3c3cb", fontWeight: 600, fontSize: 13.5, display: "flex", alignItems: "center", justifyContent: "center" }}>Practice vs bot</Link>
           </div>
 

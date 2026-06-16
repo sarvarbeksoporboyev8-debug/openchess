@@ -87,3 +87,45 @@ export async function evaluate(fen: string): Promise<number> {
   const { cp } = await nmCall("evaluate", { fen });
   return cp;
 }
+
+// ---------- Stockfish analysis (eval bar / PV / best move) ----------
+export interface Analysis { cp: number; mateIn: number | null; best: BestMove; pvUci: string[] }
+
+function sfAnalyze(fen: string, depth: number): Promise<Analysis> {
+  return new Promise(async (resolve, reject) => {
+    let w: Worker;
+    try { w = await ensureSf(); } catch (e) { return reject(e); }
+    const turnBlack = fen.split(" ")[1] === "b";
+    let cp = 0, mate: number | null = null, pv: string[] = [];
+    const onMsg = (e: MessageEvent) => {
+      const line = String(e.data || "");
+      if (line.startsWith("info") && line.includes(" pv ")) {
+        const t = line.split(/\s+/);
+        const si = t.indexOf("score");
+        if (si >= 0) { if (t[si + 1] === "cp") { cp = parseInt(t[si + 2], 10); mate = null; } else if (t[si + 1] === "mate") { mate = parseInt(t[si + 2], 10); } }
+        const pi = t.indexOf("pv");
+        if (pi >= 0) pv = t.slice(pi + 1);
+      } else if (line.startsWith("bestmove")) {
+        w.removeEventListener("message", onMsg); clearTimeout(to);
+        resolve({ cp: turnBlack ? -cp : cp, mateIn: mate == null ? null : turnBlack ? -mate : mate, best: parseUci(line.split(/\s+/)[1]), pvUci: pv });
+      }
+    };
+    const to = setTimeout(() => { w.removeEventListener("message", onMsg); reject(new Error("analyze timeout")); }, 20000);
+    w.addEventListener("message", onMsg);
+    w.postMessage("setoption name Skill Level value 20"); // full strength for analysis
+    w.postMessage("position fen " + fen);
+    w.postMessage("go depth " + depth);
+  });
+}
+
+/** Stockfish analysis of a position: White-POV centipawns, mate distance, best move, PV (UCI). */
+export async function analyze(fen: string, depth = 14): Promise<Analysis> {
+  const run = sfQueue.then(() => sfAnalyze(fen, depth));
+  sfQueue = run.catch(() => {});
+  try {
+    return await run;
+  } catch {
+    const cp = await evaluate(fen); // negamax fallback
+    return { cp, mateIn: null, best: null, pvUci: [] };
+  }
+}

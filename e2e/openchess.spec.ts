@@ -48,9 +48,11 @@ test("vs computer is powered by Stockfish", async ({ page }) => {
   await expect.poll(async () => page.locator(".ocmv").count(), { timeout: 25000 }).toBeGreaterThanOrEqual(2);
 });
 
-test("analysis shows the engine line", async ({ page }) => {
+test("analysis is powered by Stockfish", async ({ page }) => {
+  const sf = page.waitForRequest(/\/engine\/stockfish\.wasm/, { timeout: 25000 });
   await page.goto("/analysis");
   await expect(page.getByText(/OpenChess Cloud/)).toBeVisible();
+  await sf; // analysis loads Stockfish (the old depth-2 evaluator never would)
 });
 
 test("import & analyze a chess.com game from its link", async ({ page }) => {
