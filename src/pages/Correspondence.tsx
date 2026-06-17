@@ -31,6 +31,8 @@ export default function Correspondence() {
 
   const game = useRef<InstanceType<typeof ChessGame> | null>(null);
   const view = useRef<any>(null); // current game view from server
+  const note = useRef<string>(""); // transient error/status message
+  const flash = (m: string) => { note.current = m; refresh(); setTimeout(() => { note.current = ""; refresh(); }, 2500); };
 
   const loadLists = () => {
     api.corrOpen().then((r) => setOpen(r.games)).catch(() => {});
@@ -62,7 +64,14 @@ export default function Correspondence() {
   };
   const accept = async (id: number) => {
     if (!user) return;
-    try { await api.corrAccept(id); await openGame(id); } catch {}
+    try { await api.corrAccept(id); await openGame(id); } catch (e: any) { flash(e?.message || "Couldn't accept"); }
+  };
+  const resign = async () => {
+    if (openId == null) return;
+    try { await api.corrResign(openId); backList(); } catch (e: any) { flash(e?.message || "Resign failed"); }
+  };
+  const cancelChallenge = async (id: number) => {
+    try { await api.corrCancel(id); loadLists(); } catch (e: any) { flash(e?.message || "Cancel failed"); }
   };
 
   const getTargets = (sq: number) => game.current!.legalMovesFrom(sq).map((m) => m.to);
@@ -75,7 +84,7 @@ export default function Correspondence() {
     try {
       const res = await api.corrMove(openId!, from, to, promo);
       if (res.ok) await openGame(openId!);
-    } catch {}
+    } catch (e: any) { flash(e?.message || "Move rejected"); await openGame(openId!); }
   };
 
   // ---- game view ----
@@ -109,6 +118,10 @@ export default function Correspondence() {
                   <div style={{ marginTop: 12, padding: "10px 12px", borderRadius: 10, background: color.inset, fontSize: 14, fontWeight: 600, color: v.status === "finished" ? color.textDim : v.yourTurn ? "#86a25e" : color.gold }}>
                     {v.status === "finished" ? `Game over — ${v.result === "1/2-1/2" ? "draw" : v.result === "1-0" ? "White wins" : "Black wins"}` : v.yourTurn ? "Your move" : "Waiting for opponent…"}
                   </div>
+                  {v.status === "active" && v.myColor && (
+                    <button onClick={resign} style={{ marginTop: 10, width: "100%", height: 38, borderRadius: 9, background: color.inset, border: `1px solid ${color.border}`, color: color.textDim, fontWeight: 700, fontSize: 13 }}>Resign</button>
+                  )}
+                  {note.current && <div style={{ marginTop: 10, fontSize: 12.5, color: color.gold }}>{note.current}</div>}
                 </div>
               </aside>
             </div>
@@ -185,6 +198,7 @@ export default function Correspondence() {
                   <div style={{ fontSize: 11.5, color: color.textMute, fontFamily: font.mono }}>{g.days_per_move}d/move · {g.rated ? "Rated" : "Casual"}</div>
                 </div>
                 {user && !g.mine && <button onClick={() => accept(g.id)} style={{ padding: "7px 14px", borderRadius: 9, background: gradient.accent, color: color.accentInk, fontWeight: 700, fontSize: 12.5 }}>Accept</button>}
+                {user && g.mine && <button onClick={() => cancelChallenge(g.id)} style={{ padding: "7px 14px", borderRadius: 9, background: color.inset, border: `1px solid ${color.border}`, color: color.textDim, fontWeight: 700, fontSize: 12.5 }}>Cancel</button>}
               </div>
             ))}
           </div>

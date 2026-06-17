@@ -227,7 +227,7 @@ export class GameRoom {
     if (msg.t === "move") {
       if (this.st.active !== myColor) { ws.send(JSON.stringify({ type: "reject", reason: "not your turn" })); return; }
       const elapsed = Date.now() - this.st.lastTs;
-      if (this.st.clock[myColor] - elapsed <= 0) { this.end(myColor === "w" ? "b" : "w", "time"); return; }
+      if (this.st.clock[myColor] - elapsed <= 0) { await this.end(myColor === "w" ? "b" : "w", "time"); return; }
       const rec = this.game.move(msg.from, msg.to, msg.promo || null);
       if (!rec) { ws.send(JSON.stringify({ type: "reject", reason: "illegal move" })); return; }
       this.st.clock[myColor] = this.st.clock[myColor] - elapsed + this.st.inc;
@@ -282,7 +282,9 @@ export class GameRoom {
     // a decisive result with essentially no play (instant resign / no-show) is
     // recorded as an unrated ABORT — no rating, no tournament score. This is the
     // friction that stops seconds-per-point collusion farming.
-    const aborted = reason === "aborted" || (winner != null && this.st.moveLog.length < 2);
+    // any near-zero-play result (decisive OR draw) is an unrated abort — no
+    // legitimate game ends in <2 plies, and this denies instant-draw arena farming
+    const aborted = reason === "aborted" || this.st.moveLog.length < 2;
     if (this.st.status === "active") this.st.clock = this.effectiveClock();
     this.st.status = "over";
     this.st.result = aborted ? { winner: null, reason: "aborted" } : { winner, reason };

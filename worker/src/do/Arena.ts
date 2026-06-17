@@ -4,8 +4,10 @@
 // draw=1). One global instance per tournament id keeps pairing race-free.
 import type { Env } from "../index";
 
-interface Waiting { uid: number; name: string; seekId: string }
-interface Match { gameId: string; color: "white" | "black"; opp: string }
+interface Waiting { uid: number; name: string; seekId: string; ts: number }
+interface Match { gameId: string; color: "white" | "black"; opp: string; ts: number }
+
+const SWEEP_MS = 900000; // 15min: reclaim queue/pending entries abandoned without a cancel
 
 export class Arena {
   private queue: Waiting[] = [];                      // players waiting to be paired
@@ -26,7 +28,21 @@ export class Arena {
     this.lastOpp = (await this.state.storage.get<Record<number, number>>("lastOpp")) || {};
     this.hydrated = true;
   }
-  private persist() { return this.state.storage.put({ queue: this.queue, pending: this.pending, lastOpp: this.lastOpp }); }
+  private async persist() {
+    await this.state.storage.put({ queue: this.queue, pending: this.pending, lastOpp: this.lastOpp });
+    // arm a sweep so entries abandoned without a cancel (page crash, lost network) are reclaimed
+    if (this.queue.length || Object.keys(this.pending).length) this.state.storage.setAlarm(Date.now() + SWEEP_MS);
+  }
+
+  async alarm() {
+    await this.hydrate();
+    const cutoff = Date.now() - SWEEP_MS;
+    this.queue = this.queue.filter((w) => (w.ts ?? 0) > cutoff);
+    for (const k of Object.keys(this.pending)) if ((this.pending[k].ts ?? 0) <= cutoff) delete this.pending[k];
+    if (!this.queue.length && !Object.keys(this.pending).length) this.lastOpp = {}; // tournament gone quiet → reset history
+    await this.state.storage.put({ queue: this.queue, pending: this.pending, lastOpp: this.lastOpp });
+    if (this.queue.length || Object.keys(this.pending).length) this.state.storage.setAlarm(Date.now() + SWEEP_MS);
+  }
 
   async fetch(req: Request): Promise<Response> {
     await this.hydrate();
@@ -44,7 +60,7 @@ export class Arena {
       if (idx < 0 && this.queue.length > 0) idx = 0;
       if (idx < 0) {
         const seekId = this.gid();
-        this.queue.push({ uid, name, seekId });
+        this.queue.push({ uid, name, seekId, ts: Date.now() });
         await this.persist();
         return json({ matched: false, seekId });
       }
@@ -56,7 +72,7 @@ export class Arena {
       const seekerWhite = (crypto.getRandomValues(new Uint8Array(1))[0] & 1) === 1;
       const whiteId = seekerWhite ? uid : w.uid, whiteName = seekerWhite ? name : w.name;
       const blackId = seekerWhite ? w.uid : uid, blackName = seekerWhite ? w.name : name;
-      this.pending[w.seekId] = { gameId, color: seekerWhite ? "black" : "white", opp: name };
+      this.pending[w.seekId] = { gameId, color: seekerWhite ? "black" : "white", opp: name, ts: Date.now() };
       await this.persist();
       // authorise the room DO->DO with the tournament's authoritative tc/rated/tid
       await this.env.GAME_ROOM.get(this.env.GAME_ROOM.idFromName(gameId)).fetch("https://room/init", {

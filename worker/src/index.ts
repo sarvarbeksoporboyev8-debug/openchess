@@ -65,12 +65,23 @@ async function rateOk(c: any, bucket: string, limit: number, windowMs: number): 
     const { allowed } = await res.json();
     return allowed !== false;
   } catch {
-    return true; // never hard-fail a request because the limiter errored
+    // auth buckets fail CLOSED — a limiter outage must not silently disable
+    // brute-force protection; convenience buckets fail open for availability
+    return !(bucket === "login" || bucket === "register");
   }
 }
 const tooMany = (c: any) => c.json({ error: "too many requests — slow down" }, 429);
 // finite-integer coercion: junk/NaN/negative never reaches a D1 bind or a SQL LIMIT
 const clampInt = (v: any, lo: number, hi: number, def: number) => { const n = Math.floor(Number(v)); return Number.isFinite(n) ? Math.max(lo, Math.min(hi, n)) : def; };
+// true if `winner` cannot possibly deliver mate from this FEN (lone K, or K+single
+// minor) — a flag-fall against such material is a draw, not a win (FIDE)
+function winnerCannotMate(fen: string, winner: "w" | "b"): boolean {
+  const board = (fen || "").split(" ")[0];
+  const pieces = board.match(winner === "w" ? /[PNBRQ]/g : /[pnbrq]/g) || [];
+  if (pieces.length === 0) return true;
+  if (pieces.length === 1 && /[NBnb]/.test(pieces[0])) return true;
+  return false;
+}
 
 // --- session resolution ---
 app.use("*", async (c, next) => {
@@ -192,7 +203,7 @@ const requireUser = (c: any) => c.get("userId") as number | null;
 
 app.get("/api/forum/threads", async (c) => {
   const cat = c.req.query("category");
-  const limit = Math.min(50, +(c.req.query("limit") || 30));
+  const limit = clampInt(c.req.query("limit"), 1, 50, 30); // negative LIMIT in SQLite = unbounded
   const q = cat
     ? c.env.DB.prepare("SELECT id, author_name, category, title, replies, created_at, last_at FROM forum_threads WHERE category = ? ORDER BY last_at DESC LIMIT ?").bind(cat, limit)
     : c.env.DB.prepare("SELECT id, author_name, category, title, replies, created_at, last_at FROM forum_threads ORDER BY last_at DESC LIMIT ?").bind(limit);
@@ -265,7 +276,7 @@ app.get("/api/studies", async (c) => {
   const uid = requireUser(c);
   const cat = c.req.query("category");
   const mine = c.req.query("mine") === "1";
-  const limit = Math.min(50, +(c.req.query("limit") || 30));
+  const limit = clampInt(c.req.query("limit"), 1, 50, 30); // negative LIMIT in SQLite = unbounded
   let q;
   if (mine && uid) q = c.env.DB.prepare("SELECT id, owner_name, title, category, visibility, likes, chapters, updated_at FROM studies WHERE owner_id = ? ORDER BY updated_at DESC LIMIT ?").bind(uid, limit);
   else if (cat) q = c.env.DB.prepare("SELECT id, owner_name, title, category, visibility, likes, chapters, updated_at FROM studies WHERE visibility = 'public' AND category = ? ORDER BY updated_at DESC LIMIT ?").bind(cat, limit);
@@ -333,7 +344,7 @@ app.delete("/api/studies/:id", async (c) => {
 // --- leaderboard ---
 app.get("/api/leaderboard", async (c) => {
   const cat = c.req.query("category") || "blitz";
-  const limit = Math.min(100, +(c.req.query("limit") || 50));
+  const limit = clampInt(c.req.query("limit"), 1, 100, 50); // negative LIMIT in SQLite = unbounded
   const rows = await c.env.DB.prepare(
     // require >=5 games so a single provisional (high-RD) win can't top the board
     "SELECT u.username, u.country, u.title, r.rating, r.games FROM ratings r JOIN users u ON u.id = r.user_id WHERE r.category = ? AND r.games >= 5 ORDER BY r.rating DESC LIMIT ?"
@@ -404,6 +415,7 @@ app.put("/api/me/avatar", async (c) => {
   if (!c.env.R2) return c.json({ error: "avatar storage not enabled" }, 501);
   const userId = c.get("userId");
   if (!userId) return c.json({ error: "not authenticated" }, 401);
+  if (!(await rateOk(c, "avatar", 10, 600000))) return tooMany(c);
   const ct = c.req.header("content-type") || "application/octet-stream";
   // raster only — SVG can carry script and would XSS when an avatar URL is opened directly
   if (!["image/jpeg", "image/png", "image/webp", "image/gif"].includes(ct)) return c.json({ error: "avatar must be a JPEG, PNG, WebP or GIF image" }, 400);
@@ -411,9 +423,12 @@ app.put("/api/me/avatar", async (c) => {
   if (declared > 1_000_000) return c.json({ error: "avatar too large (max 1MB)" }, 413);
   const body = await c.req.arrayBuffer();
   if (body.byteLength > 1_000_000) return c.json({ error: "avatar too large (max 1MB)" }, 413);
+  const prev = await c.env.DB.prepare("SELECT avatar_key FROM users WHERE id = ?").bind(userId).first<{ avatar_key: string | null }>();
   const key = `avatars/${userId}-${Date.now()}`;
   await c.env.R2.put(key, body, { httpMetadata: { contentType: ct } });
   await c.env.DB.prepare("UPDATE users SET avatar_key = ? WHERE id = ?").bind(key, userId).run();
+  // delete the prior object so repeated uploads don't orphan unbounded R2 storage
+  if (prev?.avatar_key && prev.avatar_key !== key) { try { await c.env.R2.delete(prev.avatar_key); } catch {} }
   return c.json({ avatar_key: key });
 });
 
@@ -448,10 +463,12 @@ app.post("/api/lobby/seek", async (c) => {
   return new Response(res.body, { headers: { "content-type": "application/json" } });
 });
 app.get("/api/lobby/poll/:seekId", async (c) => {
+  if (!(await rateOk(c, "lobbypoll", 120, 60000))) return tooMany(c); // every hit touches the one global Lobby DO
   const res = await lobby(c.env).fetch("https://lobby/", { method: "POST", body: JSON.stringify({ action: "poll", seekId: c.req.param("seekId") }) });
   return new Response(res.body, { headers: { "content-type": "application/json" } });
 });
 app.post("/api/lobby/cancel", async (c) => {
+  if (!(await rateOk(c, "lobbycancel", 60, 60000))) return tooMany(c); // cancel always writes the global Lobby DO
   const b = await c.req.json().catch(() => ({} as any));
   await lobby(c.env).fetch("https://lobby/", { method: "POST", body: JSON.stringify({ action: "cancel", seekId: b.seekId }) });
   return c.json({ ok: true });
@@ -550,7 +567,7 @@ app.post("/api/broadcasts/:id/games", async (c) => {
   const cleanResult = ["1-0", "0-1", "1/2-1/2", "*"].includes(result) ? result : "*";
   await c.env.DB.prepare(
     "INSERT INTO broadcast_games (broadcast_id, round, board_no, white, black, result, pgn, updated_at) VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(broadcast_id, round, board_no) DO UPDATE SET white=excluded.white, black=excluded.black, result=excluded.result, pgn=excluded.pgn, updated_at=excluded.updated_at"
-  ).bind(c.req.param("id"), +round, +boardNo, String(white).slice(0, 60), String(black).slice(0, 60), cleanResult, String(pgn).slice(0, 20000), now()).run();
+  ).bind(c.req.param("id"), clampInt(round, 1, 1000, 1), clampInt(boardNo, 1, 1000, 1), String(white).slice(0, 60), String(black).slice(0, 60), cleanResult, String(pgn).slice(0, 20000), now()).run();
   return c.json({ ok: true });
 });
 
@@ -576,8 +593,8 @@ app.post("/api/tournaments", async (c) => {
   const { name, tc = "3+2", variant = "standard", rated = true, startsInMin = 5, durationMin = 60 } = await c.req.json().catch(() => ({}));
   if (!name) return c.json({ error: "name required" }, 400);
   const u = await c.env.DB.prepare("SELECT username FROM users WHERE id = ?").bind(uid).first<{ username: string }>();
-  const starts = now() + Math.max(0, Math.min(10080, +startsInMin)) * 60000;
-  const res = await c.env.DB.prepare("INSERT INTO tournaments (name, creator_id, creator_name, tc, variant, rated, starts_at, duration_min, created_at) VALUES (?,?,?,?,?,?,?,?,?)").bind(String(name).slice(0, 80), uid, u!.username, tc, variant, rated ? 1 : 0, starts, Math.max(5, Math.min(360, +durationMin)), now()).run();
+  const starts = now() + clampInt(startsInMin, 0, 10080, 5) * 60000;
+  const res = await c.env.DB.prepare("INSERT INTO tournaments (name, creator_id, creator_name, tc, variant, rated, starts_at, duration_min, created_at) VALUES (?,?,?,?,?,?,?,?,?)").bind(String(name).slice(0, 80), uid, u!.username, String(tc).slice(0, 12), ["standard"].includes(variant) ? variant : "standard", rated ? 1 : 0, starts, clampInt(durationMin, 5, 360, 60), now()).run();
   return c.json({ id: res.meta.last_row_id }, 201);
 });
 
@@ -605,6 +622,7 @@ app.post("/api/tournaments/:id/join", async (c) => {
 app.post("/api/tournaments/:id/pair", async (c) => {
   const uid = requireUser(c);
   if (!uid) return c.json({ error: "sign in" }, 401);
+  if (!(await rateOk(c, "tpair", 30, 60000))) return tooMany(c); // 30 / min / account — cap repeated Arena mutations + D1 reads
   const id = c.req.param("id");
   const t = await c.env.DB.prepare("SELECT id, starts_at, duration_min, tc, rated FROM tournaments WHERE id = ?").bind(id).first<any>();
   if (!t || tStatus(t) !== "active") return c.json({ error: "tournament is not running" }, 400);
@@ -617,11 +635,31 @@ app.post("/api/tournaments/:id/pair", async (c) => {
 });
 
 app.get("/api/tournaments/:id/pair/:seekId", async (c) => {
+  if (!(await rateOk(c, "tpoll", 120, 60000))) return tooMany(c);
   const res = await arena(c.env, c.req.param("id")).fetch("https://arena/", { method: "POST", body: JSON.stringify({ action: "poll", seekId: c.req.param("seekId") }) });
   return new Response(res.body, { headers: { "content-type": "application/json" } });
 });
+// withdraw a tournament pairing seek (client calls on unmount) so the Arena queue
+// doesn't leak entries for players who navigated away while "searching"
+app.delete("/api/tournaments/:id/pair/:seekId", async (c) => {
+  await arena(c.env, c.req.param("id")).fetch("https://arena/", { method: "POST", body: JSON.stringify({ action: "cancel", seekId: c.req.param("seekId") }) });
+  return c.json({ ok: true });
+});
 
 // --- correspondence (async turn-based) ---
+// Mirror a finished correspondence game into the `games` table so it shows in
+// profile history (live games persist via the GameRoom DO; corr otherwise wouldn't).
+async function recordCorrGame(db: D1Database, g: any, result: string, termination: string) {
+  try {
+    const moves = JSON.parse(g.moves || "[]");
+    const gm = new ChessGame();
+    for (const m of moves) gm.move(m.from, m.to, m.promo ? m.promo.toUpperCase() : null);
+    const pgn = gm.history.map((h: any, i: number) => (i % 2 === 0 ? `${i / 2 + 1}. ${h.san}` : h.san)).join(" ");
+    await db.prepare(
+      "INSERT INTO games (white_id, black_id, white_name, black_name, result, termination, category, time_control, rated, pgn, fen_final, ply, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)"
+    ).bind(g.white_id, g.black_id, g.white_name, g.black_name, result, termination, "classical", `${g.days_per_move}d`, g.rated ? 1 : 0, pgn, gm.fen(), moves.length, now()).run();
+  } catch {}
+}
 const corrView = (g: any, uid: number | null) => {
   const myColor = g.white_id === uid ? "w" : g.black_id === uid ? "b" : null;
   return {
@@ -714,13 +752,21 @@ app.post("/api/correspondence/:id/move", async (c) => {
   // hard ply ceiling bounds the per-move O(n) replay cost (no real game reaches it)
   else if (moves.length >= 600) { status = "finished"; result = "1/2-1/2"; termination = "maxmoves"; }
 
-  await c.env.DB.prepare("UPDATE corr_games SET fen = ?, moves = ?, turn = ?, status = ?, result = ?, termination = ?, last_move_at = ? WHERE id = ?")
+  // CAS on status='active' so a move that lost the race to /resign or the cron
+  // timeout settlement can't resurrect a finished game or double-apply its rating
+  const upd = await c.env.DB.prepare("UPDATE corr_games SET fen = ?, moves = ?, turn = ?, status = ?, result = ?, termination = ?, last_move_at = ? WHERE id = ? AND status = 'active'")
     .bind(game.fen(), JSON.stringify(moves), game.turn, status, result, termination, now(), g.id).run();
+  if (!upd.meta.changes) return c.json({ error: "game not active" }, 409);
 
-  // rated correspondence settles under 'classical' on finish
+  // on finish: record a games-table row (so it shows in history) and, if rated,
+  // settle the rating under 'classical' — only this request, which provably flipped
+  // the row, runs this
   let ratingDelta = null;
-  if (status === "finished" && g.rated && g.white_id && g.black_id) {
-    try { ratingDelta = await applyRatings(c.env.DB, g.white_id, g.black_id, "classical", result!); } catch {}
+  if (status === "finished") {
+    await recordCorrGame(c.env.DB, g, result!, termination!);
+    if (g.rated && g.white_id && g.black_id) {
+      try { ratingDelta = await applyRatings(c.env.DB, g.white_id, g.black_id, "classical", result!); } catch {}
+    }
   }
   return c.json({ ok: true, san: rec.san, fen: game.fen(), status, result, ratingDelta });
 });
@@ -738,6 +784,7 @@ app.post("/api/correspondence/:id/resign", async (c) => {
   const result = myColor === "w" ? "0-1" : "1-0";
   const r = await c.env.DB.prepare("UPDATE corr_games SET status='finished', result=?, termination='resign', last_move_at=? WHERE id=? AND status='active'").bind(result, now(), g.id).run();
   if (!r.meta.changes) return c.json({ error: "game not active" }, 409);
+  await recordCorrGame(c.env.DB, g, result, "resign");
   let ratingDelta = null;
   if (g.rated && g.white_id && g.black_id) { try { ratingDelta = await applyRatings(c.env.DB, g.white_id, g.black_id, "classical", result); } catch {} }
   return c.json({ ok: true, result, ratingDelta });
@@ -827,13 +874,18 @@ async function handleScheduled(_controller: ScheduledController, env: Env, _ctx:
   // Correspondence timeout/forfeit: a player who stops moving past their per-move
   // window flags — the side to move loses. (Bounded per run; the rest settle next tick.)
   const overdue = await env.DB.prepare(
-    "SELECT id, white_id, black_id, turn, rated FROM corr_games WHERE status = 'active' AND last_move_at + days_per_move * 86400000 < ? LIMIT 200"
+    "SELECT * FROM corr_games WHERE status = 'active' AND last_move_at + days_per_move * 86400000 < ? LIMIT 200"
   ).bind(t).all();
   for (const g of (overdue.results as any[])) {
-    const result = g.turn === "w" ? "0-1" : "1-0"; // side on move ran out of time
-    const r = await env.DB.prepare("UPDATE corr_games SET status='finished', result=?, termination='timeout', last_move_at=? WHERE id=? AND status='active'").bind(result, t, g.id).run();
-    if (r.meta.changes && g.rated && g.white_id && g.black_id) {
-      try { await applyRatings(env.DB, g.white_id, g.black_id, "classical", result); } catch {}
+    const winner = g.turn === "w" ? "b" : "w"; // side on move ran out of time
+    // FIDE: a flag is a DRAW if the opponent has insufficient material to mate
+    const draw = winnerCannotMate(g.fen, winner);
+    const result = draw ? "1/2-1/2" : winner === "w" ? "1-0" : "0-1";
+    const termination = draw ? "timeout-insufficient" : "timeout";
+    const r = await env.DB.prepare("UPDATE corr_games SET status='finished', result=?, termination=?, last_move_at=? WHERE id=? AND status='active'").bind(result, termination, t, g.id).run();
+    if (r.meta.changes) {
+      await recordCorrGame(env.DB, g, result, termination);
+      if (g.rated && g.white_id && g.black_id) { try { await applyRatings(env.DB, g.white_id, g.black_id, "classical", result); } catch {} }
     }
   }
 

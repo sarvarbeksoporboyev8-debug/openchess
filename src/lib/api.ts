@@ -12,7 +12,6 @@ export interface User {
   avatar_key: string | null;
   created_at: number;
   ratings: Ratings;
-  isAdmin?: boolean;
 }
 
 // session token (Bearer) — survives across origins where cookies can't
@@ -84,6 +83,7 @@ export const api = {
   joinTournament: (id: number | string) => req<{ joined: boolean }>(`/api/tournaments/${id}/join`, { method: "POST" }),
   pairTournament: (id: number | string) => req<{ matched: boolean; gameId?: string; color?: string; seekId?: string }>(`/api/tournaments/${id}/pair`, { method: "POST" }),
   pollTournamentPair: (id: number | string, seekId: string) => req<{ matched: boolean; gameId?: string; color?: string }>(`/api/tournaments/${id}/pair/${seekId}`),
+  cancelTournamentPair: (id: number | string, seekId: string) => req<{ ok: true }>(`/api/tournaments/${id}/pair/${seekId}`, { method: "DELETE" }),
   // correspondence
   corrGames: () => req<{ games: any[] }>("/api/correspondence"),
   corrOpen: () => req<{ games: any[] }>("/api/correspondence/open"),
@@ -91,6 +91,8 @@ export const api = {
   corrAccept: (id: number | string) => req<{ id: number }>(`/api/correspondence/${id}/accept`, { method: "POST" }),
   corrGame: (id: number | string) => req<{ game: any; moves: any[] }>(`/api/correspondence/${id}`),
   corrMove: (id: number | string, from: number, to: number, promo?: string) => req<{ ok: boolean; status: string; result: string | null; san: string }>(`/api/correspondence/${id}/move`, { method: "POST", body: JSON.stringify({ from, to, promo }) }),
+  corrResign: (id: number | string) => req<{ ok: boolean; result: string }>(`/api/correspondence/${id}/resign`, { method: "POST" }),
+  corrCancel: (id: number | string) => req<{ ok: boolean }>(`/api/correspondence/${id}/cancel`, { method: "POST" }),
   // broadcasts
   broadcasts: () => req<{ broadcasts: any[] }>("/api/broadcasts"),
   createBroadcast: (name: string, description: string) => req<{ id: number }>("/api/broadcasts", { method: "POST", body: JSON.stringify({ name, description }) }),

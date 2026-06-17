@@ -37,26 +37,40 @@ let sfQueue: Promise<unknown> = Promise.resolve();
 function ensureSf(): Promise<Worker> {
   if (sfReady) return sfReady;
   sfReady = new Promise<Worker>((resolve, reject) => {
+    let w: Worker | null = null;
+    let done = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    // On ANY failure, reset the memo so a later call retries a fresh worker —
+    // otherwise one transient load timeout permanently degrades the whole session.
+    const fail = (e: Error) => {
+      if (done) return;
+      done = true;
+      if (timer) clearTimeout(timer);
+      try { w?.terminate(); } catch {}
+      sf = null;
+      sfReady = null;
+      reject(e);
+    };
     try {
-      const w = new Worker("/engine/stockfish.wasm.js");
-      let done = false;
+      w = new Worker("/engine/stockfish.wasm.js");
       const onMsg = (e: MessageEvent) => {
         if (String(e.data || "").includes("uciok")) {
           done = true;
-          w.removeEventListener("message", onMsg);
+          if (timer) clearTimeout(timer);
+          w!.removeEventListener("message", onMsg);
           // Contempt biases eval toward the side-to-move; left on, the eval flips
           // sign every ply and full-game analysis flags every move. Turn it off.
-          w.postMessage("setoption name Contempt value 0");
-          w.postMessage("setoption name Skill Level value 20");
+          w!.postMessage("setoption name Contempt value 0");
+          w!.postMessage("setoption name Skill Level value 20");
           sf = w;
-          resolve(w);
+          resolve(w!);
         }
       };
       w.addEventListener("message", onMsg);
-      w.addEventListener("error", () => { if (!done) reject(new Error("stockfish failed to load")); });
+      w.addEventListener("error", () => fail(new Error("stockfish failed to load")));
       w.postMessage("uci");
-      setTimeout(() => { if (!done) reject(new Error("stockfish load timeout")); }, 8000);
-    } catch (e) { reject(e as Error); }
+      timer = setTimeout(() => fail(new Error("stockfish load timeout")), 15000);
+    } catch (e) { fail(e as Error); }
   });
   return sfReady;
 }

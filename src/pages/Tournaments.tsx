@@ -109,8 +109,10 @@ export default function Tournaments() {
   const [realT, setRealT] = useState<any[]>([]);
   const [tStatus, setTStatus] = useState("");
   const pollRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const pairRef = useRef<{ tid: any; seekId: string } | null>(null); // active Arena seek to cancel on leave
+  const cancelPair = () => { if (pairRef.current) { api.cancelTournamentPair(pairRef.current.tid, pairRef.current.seekId).catch(() => {}); pairRef.current = null; } };
   const loadReal = () => api.tournaments().then((r) => setRealT(r.tournaments)).catch(() => {});
-  useEffect(() => { loadReal(); const t = setInterval(loadReal, 15000); return () => { clearInterval(t); if (pollRef.current) clearInterval(pollRef.current); }; }, []);
+  useEffect(() => { loadReal(); const t = setInterval(loadReal, 15000); return () => { clearInterval(t); if (pollRef.current) clearInterval(pollRef.current); cancelPair(); }; }, []);
 
   const createReal = async () => {
     if (!user) { setTStatus("Sign in to create a tournament."); return; }
@@ -123,10 +125,11 @@ export default function Tournaments() {
     try {
       await api.joinTournament(t.id);
       if (t.status !== "active") { setTStatus("Joined — your game starts when the tournament begins."); loadReal(); return; }
-      const go = (gameId: string, color?: string) => navigate(`/play/${gameId}?color=${color || "white"}&tc=${encodeURIComponent(t.tc)}&rated=${t.rated ? 1 : 0}&tid=${t.id}`);
+      const go = (gameId: string, color?: string) => { pairRef.current = null; navigate(`/play/${gameId}?color=${color || "white"}&tc=${encodeURIComponent(t.tc)}&rated=${t.rated ? 1 : 0}&tid=${t.id}`); };
       const r = await api.pairTournament(t.id);
       if (r.matched && r.gameId) return go(r.gameId, r.color);
       if (!r.seekId) { setTStatus("Waiting for the tournament to start…"); loadReal(); return; }
+      pairRef.current = { tid: t.id, seekId: r.seekId }; // remember so we cancel the seek if the user leaves
       setTStatus("Waiting for an opponent…");
       if (pollRef.current) clearInterval(pollRef.current);
       pollRef.current = setInterval(async () => {

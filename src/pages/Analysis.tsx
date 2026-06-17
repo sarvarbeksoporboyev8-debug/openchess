@@ -83,6 +83,7 @@ export default function AnalysisPage() {
   const evalSeq = useRef(0);       // guards against stale async eval results
   const evalTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const analyzing = useRef(false); // full-game pass in progress
+  const analyzeSeq = useRef(0);    // cancels an in-flight bulk pass on unmount / restart
   const progress = useRef("");
 
   const game = useRef<InstanceType<typeof ChessGame>>(new ChessGame());
@@ -116,7 +117,11 @@ export default function AnalysisPage() {
       else if (e.key === "f" || e.key === "F") flip();
     };
     document.addEventListener("keydown", onKey);
-    return () => document.removeEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("keydown", onKey);
+      if (evalTimer.current) clearTimeout(evalTimer.current); // don't fire a debounced eval after unmount
+      analyzeSeq.current++; // cancel any in-flight bulk analysis pass
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -188,33 +193,41 @@ export default function AnalysisPage() {
   const requestAnalysis = async () => {
     if (analyzing.current) return;
     analyzing.current = true; progress.current = ""; refresh();
+    // snapshot positions AND mover colours up front — the live game can change mid-pass
+    // (a board move / new import) and reading game.current later would crash or mislabel
     const positions: string[] = [];
+    const colors: ("w" | "b")[] = [];
     const g = new ChessGame();
     positions.push(g.fen());
-    for (const mv of moveLog.current) { g.move(mv.from, mv.to, mv.promo ? mv.promo.toUpperCase() : null); positions.push(g.fen()); }
-    const evals: number[] = [];
-    for (let i = 0; i < positions.length; i++) {
-      const r = await engineAnalyze(positions[i], { movetime: 120 }); // bounded per-move time so the bulk pass can't stall
-      evals.push(r.mateIn != null ? (r.mateIn > 0 ? 100000 : -100000) : r.cp);
-      progress.current = `${i + 1}/${positions.length}`;
+    for (const mv of moveLog.current) { const rec = g.move(mv.from, mv.to, mv.promo ? mv.promo.toUpperCase() : null); if (rec) colors.push(rec.color); positions.push(g.fen()); }
+    const seq = ++analyzeSeq.current; // bump to cancel a prior/needless pass
+    try {
+      const evals: number[] = [];
+      for (let i = 0; i < positions.length; i++) {
+        if (analyzeSeq.current !== seq) return; // a newer pass / unmount cancelled us
+        const r = await engineAnalyze(positions[i], { movetime: 120 }); // bounded per-move time so the bulk pass can't stall
+        evals.push(r.mateIn != null ? (r.mateIn > 0 ? 100000 : -100000) : r.cp);
+        progress.current = `${i + 1}/${positions.length}`;
+        refresh();
+      }
+      const ann: string[] = [];
+      for (let k = 1; k < evals.length; k++) {
+        const before = Math.max(-2000, Math.min(2000, evals[k - 1]));
+        const after = Math.max(-2000, Math.min(2000, evals[k]));
+        const moverWhite = colors[k - 1] === "w"; // from the snapshot, not the live ref
+        const lossCp = moverWhite ? before - after : after - before;
+        let glyph = "";
+        if (lossCp >= 300) glyph = "??"; else if (lossCp >= 150) glyph = "?"; else if (lossCp >= 70) glyph = "?!";
+        ann[k - 1] = glyph;
+      }
+      evalByPly.current = evals;
+      annByPly.current = ann;
+      analyzed.current = true;
+    } finally {
+      analyzing.current = false; // always clear so the button never wedges, even on throw
+      progress.current = "";
       refresh();
     }
-    const ann: string[] = [];
-    for (let k = 1; k < evals.length; k++) {
-      const before = Math.max(-2000, Math.min(2000, evals[k - 1]));
-      const after = Math.max(-2000, Math.min(2000, evals[k]));
-      const moverWhite = game.current.history[k - 1].color === "w";
-      const lossCp = moverWhite ? before - after : after - before;
-      let glyph = "";
-      if (lossCp >= 300) glyph = "??"; else if (lossCp >= 150) glyph = "?"; else if (lossCp >= 70) glyph = "?!";
-      ann[k - 1] = glyph;
-    }
-    evalByPly.current = evals;
-    annByPly.current = ann;
-    analyzed.current = true;
-    analyzing.current = false;
-    progress.current = "";
-    refresh();
   };
   const loadFen = () => {
     const fen = (fenField.current?.value || "").trim();

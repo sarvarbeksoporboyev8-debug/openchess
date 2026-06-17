@@ -163,6 +163,56 @@ migrations 0010+0011, 10 test suites + prod smoke green). Highlights:
 
 ---
 
+## Third deep audit + batch 5 — 2026-06-17 (DEPLOYED)
+
+A third multi-agent audit (38 confirmed; **10 were regressions in batch 4**, proving each
+large batch needs its own re-audit). **Engine verified correct via perft at depth**
+(start d5=4,865,609; Kiwipete d4=4,085,603; endgame d4=43,238; castling/en-passant/
+promotion/FEN all correct) — no move-legality cheat vector. All confirmed fixed +
+deployed (worker `87928ca5`, 10 suites + unit + prod smoke green).
+
+Batch-4 regressions fixed:
+- the one missed `await this.end()` (inline flag-fall on a move) — now awaited.
+- corr `/move` lacked the `AND status='active'` CAS guard → could resurrect a finished
+  game and double-rate it; now CAS-guarded + rating gated on rows-changed.
+- abort floor only caught decisive <2-ply results → instant *draws* still rated/scored;
+  now aborts any <2-ply result (kills instant-draw arena farming).
+- unrated lobby `/poll` + `/cancel` (hit the global Lobby DO) → rate-limited.
+- Arena queue/pending/lastOpp leaked on navigate-away (batch-4 persistence made it
+  durable) → added a DELETE pair-cancel route + client cancel-on-unmount + a 15-min
+  TTL sweep alarm.
+
+Other confirmed fixes:
+- `ai.ts` cached a rejected Stockfish promise forever (one transient load failure killed
+  the engine for the session) → resets on failure + retries, 15s timeout, worker terminated.
+- finished correspondence games never wrote a `games` row (invisible in history) → now
+  recorded on move/resign/timeout.
+- correspondence timeout was always decisive → now a draw when the winner has insufficient
+  mating material (FIDE).
+- rate-limit gaps closed (`tpair`/`tpoll`/avatar) and `rateOk` now **fails closed** for
+  login/register; avatar upload deletes the prior R2 object (no orphan growth).
+- finite-int clamp completed on all GET `limit` params (`?limit=-1` no longer dumps the
+  table), broadcast round/boardNo, tournament tc/variant.
+- Analysis page: bulk pass snapshots mover colours + `try/finally` (no permanent button
+  wedge) + cancel-on-unmount; eval debounce cleared on unmount.
+- corr `/resign` + `/cancel` wired into the UI (Resign button, Cancel for own challenges)
+  with error toasts; dead `stockfish`/`stockfish.js` deps removed; dead client `isAdmin`
+  field removed.
+
+### Intentionally NOT changed (rationale)
+
+- **wrangler 3.x bundled CVEs (undici/ws/esbuild):** dev/CI-only (never in the deployed
+  Workers runtime); `npm audit --omit=dev` is clean. Fixing needs the breaking wrangler 4
+  upgrade — a separate maintenance task, not a blind `audit fix --force`.
+- **compatibility_date (2024-09-23):** conservative forward-pin; bump on a maintenance
+  pass with preview testing, not blind.
+- **Mass account creation (no CAPTCHA / email verification):** register is rate-limited
+  per IP; full Sybil resistance = the anti-cheat/abuse track (F3), a product decision.
+- **migration 0009 ADD COLUMN not idempotent standalone:** harmless — `d1_migrations`
+  tracking prevents re-run.
+
+---
+
 ## Milestone A — Integrity & safety (must do before any public exposure)
 Goal: no one can cheat ratings, no abuse vectors, locked-down surface.
 
