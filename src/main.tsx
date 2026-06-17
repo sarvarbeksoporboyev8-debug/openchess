@@ -2,6 +2,7 @@ import React, { lazy } from "react";
 import ReactDOM from "react-dom/client";
 import { createBrowserRouter, RouterProvider } from "react-router-dom";
 import { SessionProvider } from "./lib/session";
+import { ErrorBoundary } from "./shell/ErrorBoundary";
 import { installErrorReporter } from "./lib/errorReporter";
 import AppShell from "./shell/AppShell";
 
@@ -61,8 +62,10 @@ const router = createBrowserRouter([{ path: "/", element: <AppShell />, children
 
 ReactDOM.createRoot(document.getElementById("root")!).render(
   <React.StrictMode>
-    <SessionProvider>
-      <RouterProvider router={router} />
-    </SessionProvider>
+    <ErrorBoundary>
+      <SessionProvider>
+        <RouterProvider router={router} />
+      </SessionProvider>
+    </ErrorBoundary>
   </React.StrictMode>
 );

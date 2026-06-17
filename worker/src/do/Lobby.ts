@@ -11,13 +11,26 @@ export class Lobby {
   private waiting: Record<string, Seek> = {}; // key = tc|rated
   private pending: Record<string, Match> = {}; // seekId -> match (for the player who waited)
 
+  private hydrated = false;
+
   constructor(private state: DurableObjectState, private env: Env) {}
 
   private gid(): string {
     return crypto.randomUUID().replace(/-/g, "").slice(0, 10);
   }
 
+  // matchmaking handshake (seek -> poll) must survive DO eviction, otherwise a
+  // pairing minted in one request is lost before the waiting player polls for it.
+  private async hydrate() {
+    if (this.hydrated) return;
+    this.waiting = (await this.state.storage.get<Record<string, Seek>>("waiting")) || {};
+    this.pending = (await this.state.storage.get<Record<string, Match>>("pending")) || {};
+    this.hydrated = true;
+  }
+  private persist() { return this.state.storage.put({ waiting: this.waiting, pending: this.pending }); }
+
   async fetch(req: Request): Promise<Response> {
+    await this.hydrate();
     const body = await req.json().catch(() => ({} as any));
     const action = body.action;
     const json = (o: unknown) => new Response(JSON.stringify(o), { headers: { "content-type": "application/json" } });
@@ -29,23 +42,34 @@ export class Lobby {
       const userId: number | null = body.userId ?? null;
       const key = `${tc}|${rated}`;
       const w = this.waiting[key];
-      if (w && w.name !== name) {
+      // don't pair a player with themselves — match on account id when known,
+      // falling back to display name for the anonymous case
+      const samePlayer = w && (w.userId != null && userId != null ? w.userId === userId : w.name === name);
+      if (w && !samePlayer) {
         // pair them
         delete this.waiting[key];
         const gameId = this.gid();
         // the waiting player (white) picks up its match by polling its seekId
         this.pending[w.seekId] = { gameId, color: "white", opp: name, tc, rated };
+        await this.persist();
+        // authorise the room DO->DO so it never trusts client params: white = the
+        // waiting player, black = the seeker
+        await this.env.GAME_ROOM.get(this.env.GAME_ROOM.idFromName(gameId)).fetch("https://room/init", {
+          method: "POST",
+          body: JSON.stringify({ action: "init", gameId, whiteId: w.userId, whiteName: w.name, blackId: userId, blackName: name, tc, rated, tid: null }),
+        });
         return json({ matched: true, gameId, color: "black", opp: w.name, tc, rated });
       }
       const seekId = this.gid();
       this.waiting[key] = { name, userId, seekId };
+      await this.persist();
       return json({ matched: false, seekId });
     }
 
     if (action === "poll") {
       const seekId: string = body.seekId;
       const m = this.pending[seekId];
-      if (m) { delete this.pending[seekId]; return json({ matched: true, ...m }); }
+      if (m) { delete this.pending[seekId]; await this.persist(); return json({ matched: true, ...m }); }
       return json({ matched: false });
     }
 
@@ -53,6 +77,7 @@ export class Lobby {
       const seekId: string = body.seekId;
       for (const k of Object.keys(this.waiting)) if (this.waiting[k].seekId === seekId) delete this.waiting[k];
       delete this.pending[seekId];
+      await this.persist();
       return json({ ok: true });
     }
 

@@ -5,8 +5,9 @@ const BASE = "http://localhost:8787";
 const WS = "ws://localhost:8787";
 
 const alg = (s) => (8 - +s[1]) * 8 + (s.charCodeAt(0) - 97); // 'e2' -> engine index
-const post = (p, b) => fetch(BASE + p, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(b) }).then((r) => r.json());
+const post = (p, b, tok) => fetch(BASE + p, { method: "POST", headers: { "content-type": "application/json", ...(tok ? { authorization: `Bearer ${tok}` } : {}) }, body: JSON.stringify(b) }).then((r) => r.json());
 const get = (p) => fetch(BASE + p).then((r) => r.json());
+const rnd = () => Math.random().toString(36).slice(2, 8);
 let failures = 0;
 const ok = (cond, msg) => { console.log(`${cond ? "✓" : "✗"} ${msg}`); if (!cond) failures++; };
 
@@ -35,33 +36,53 @@ function client(url) {
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 async function main() {
-  // 1. matchmaking
-  const a = await post("/api/lobby/seek", { tc: "3+2", rated: false });
+  // players must be signed in to take a seat (logged-in-only live play)
+  const aName = "ma_" + rnd(), bName = "mb_" + rnd();
+  const ra = await post("/api/auth/register", { username: aName, email: aName + "@t.test", password: "hunter2x" });
+  const rb = await post("/api/auth/register", { username: bName, email: bName + "@t.test", password: "hunter2x" });
+  ok(ra.token && rb.token, "registered two players with tokens");
+
+  // 1. matchmaking (authenticated)
+  const a = await post("/api/lobby/seek", { tc: "3+2", rated: false }, ra.token);
   ok(a.matched === false && a.seekId, "player A seeks -> waiting with seekId");
-  const b = await post("/api/lobby/seek", { tc: "3+2", rated: false });
+  const b = await post("/api/lobby/seek", { tc: "3+2", rated: false }, rb.token);
   ok(b.matched === true && b.gameId && b.color === "black", "player B seeks -> matched as black");
   const apoll = await get(`/api/lobby/poll/${a.seekId}`);
   ok(apoll.matched === true && apoll.gameId === b.gameId && apoll.color === "white", "player A polls -> matched as white, same gameId");
 
   const gameId = b.gameId;
 
-  // 2. connect both
-  const W = client(`${WS}/api/game/${gameId}/ws?role=white&name=Alice&tc=3%2B2`);
-  const B = client(`${WS}/api/game/${gameId}/ws?role=black&name=Bob&tc=3%2B2`);
+  // 2. connect both — identity comes from the session token; name is server-set
+  const W = client(`${WS}/api/game/${gameId}/ws?role=white&tc=3%2B2&token=${ra.token}`);
+  const B = client(`${WS}/api/game/${gameId}/ws?role=black&tc=3%2B2&token=${rb.token}`);
   await Promise.all([W.ready, B.ready]);
   ok(true, "both players connected via WebSocket");
 
   const started = await W.waitFor((m) => m.type === "start" || (m.type === "init" && m.status === "active"));
-  ok(started.status === "active" && started.white === "Alice" && started.black === "Bob", "game starts active with both seats filled");
+  ok(started.status === "active" && started.white === aName && started.black === bName, "game starts active with both seats filled");
 
-  // live registry + spectator
+  // live registry + spectator (spectating needs no account)
   await sleep(150);
   const liveList = await get("/api/watch/live");
-  ok(liveList.games.some((gm) => gm.id === gameId && gm.white === "Alice" && gm.black === "Bob"), "active game appears in /api/watch/live");
-  const S = client(`${WS}/api/game/${gameId}/ws?role=spectator&name=Carol`);
+  ok(liveList.games.some((gm) => gm.id === gameId && gm.white === aName && gm.black === bName), "active game appears in /api/watch/live");
+  const S = client(`${WS}/api/game/${gameId}/ws?role=spectator`);
   await S.ready;
   const sinit = await S.waitFor((m) => m.fen);
-  ok(sinit.white === "Alice" && sinit.black === "Bob", "spectator connects and receives game state");
+  ok(sinit.white === aName && sinit.black === bName, "anonymous spectator connects and receives game state");
+
+  // SECURITY: an outsider cannot hijack an occupied seat (even authenticated, even
+  // requesting the right colour) and cannot move from a forced-spectator slot
+  const xName = "mx_" + rnd();
+  const rx = await post("/api/auth/register", { username: xName, email: xName + "@t.test", password: "hunter2x" });
+  const X = client(`${WS}/api/game/${gameId}/ws?role=white&token=${rx.token}`);
+  await X.ready;
+  const xinit = await X.waitFor((m) => m.type === "init");
+  ok(xinit.role === "spectator", "outsider requesting the white seat is forced to spectator (no hijack)");
+  X.sendJson({ t: "move", from: alg("a2"), to: alg("a3") });
+  let intruderMoved = false;
+  try { await X.waitFor((m) => m.type === "move", 600); intruderMoved = true; } catch {}
+  ok(!intruderMoved, "outsider's move from a spectator slot is ignored");
+  X.close();
 
   // 3. black tries to move first -> reject (not your turn)
   B.sendJson({ t: "move", from: alg("e7"), to: alg("e5") });

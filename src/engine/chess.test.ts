@@ -37,4 +37,25 @@ describe("chess engine", () => {
     const g = new ChessGame(fen);
     expect(g.fen()).toBe(fen);
   });
+
+  it("insufficient material is square-colour aware (does not auto-draw forced wins)", () => {
+    // K vs K — draw
+    expect(new ChessGame("8/8/8/3k4/8/8/8/K7 w - - 0 1").isInsufficient()).toBe(true);
+    // K+B vs K — draw
+    expect(new ChessGame("8/8/8/3k4/8/8/8/KB6 w - - 0 1").isInsufficient()).toBe(true);
+    // K + two SAME-colour bishops (c1,e1 both dark) vs K — draw
+    expect(new ChessGame("8/8/8/3k4/8/8/8/K1B1B3 w - - 0 1").isInsufficient()).toBe(true);
+    // K + two OPPOSITE-colour bishops (b1 light, c1 dark) vs K — a FORCED WIN, must NOT be a draw
+    expect(new ChessGame("8/8/8/3k4/8/8/8/KBB5 w - - 0 1").isInsufficient()).toBe(false);
+    // KB vs KB on opposite colours — not insufficient
+    expect(new ChessGame("8/8/8/2bk4/8/8/8/KB6 w - - 0 1").isInsufficient()).toBe(false);
+  });
+
+  it("promotion defaults to queen when the piece is omitted", () => {
+    const g = new ChessGame("8/P7/8/8/8/8/8/k1K5 w - - 0 1");
+    const sq = (s: string) => "abcdefgh".indexOf(s[0]) + (8 - +s[1]) * 8;
+    const rec = g.move(sq("a7"), sq("a8")); // no promotion arg
+    expect(rec).not.toBe(null);
+    expect(rec!.san).toContain("Q");
+  });
 });

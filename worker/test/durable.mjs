@@ -2,8 +2,10 @@
 // reconnecting player resumes mid-game; disconnect is detected for abandonment.
 //   node test/durable.mjs
 const WS = process.env.OC_WS || "ws://localhost:8787";
+const BASE = WS.replace(/^ws/, "http");
 const alg = (s) => (8 - +s[1]) * 8 + (s.charCodeAt(0) - 97);
 const rnd = () => Math.random().toString(36).slice(2, 8);
+const register = (u) => fetch(BASE + "/api/auth/register", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ username: u, email: u + "@t.test", password: "hunter2x" }) }).then((r) => r.json());
 let failures = 0;
 const ok = (c, m) => { console.log(`${c ? "✓" : "✗"} ${m}`); if (!c) failures++; };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -19,9 +21,18 @@ function client(url) {
 }
 
 async function main() {
-  const gameId = "dur_" + rnd();
-  const W = client(`${WS}/api/game/${gameId}/ws?role=white&name=Alice&tc=3%2B2`);
-  const B = client(`${WS}/api/game/${gameId}/ws?role=black&name=Bob&tc=3%2B2`);
+  const aName = "da_" + rnd(), bName = "db_" + rnd();
+  const ra = await register(aName), rb = await register(bName);
+  ok(ra.token && rb.token, "registered two players with tokens");
+  // matchmake through the lobby so the room is authoritatively paired (white=A, black=B);
+  // the GameRoom no longer trusts client-supplied identity/params
+  const post = (p, b, tok) => fetch(BASE + p, { method: "POST", headers: { "content-type": "application/json", ...(tok ? { authorization: `Bearer ${tok}` } : {}) }, body: JSON.stringify(b) }).then((r) => r.json());
+  await post("/api/lobby/seek", { tc: "3+2", rated: false }, ra.token);
+  const sb = await post("/api/lobby/seek", { tc: "3+2", rated: false }, rb.token);
+  const gameId = sb.gameId;
+  ok(!!gameId, "paired via lobby, got gameId");
+  const W = client(`${WS}/api/game/${gameId}/ws?role=white&token=${ra.token}`);
+  const B = client(`${WS}/api/game/${gameId}/ws?role=black&token=${rb.token}`);
   await Promise.all([W.ready, B.ready]);
   await W.waitFor((m) => m.type === "start" || (m.type === "init" && m.status === "active"));
   ok(true, "game started");
@@ -38,11 +49,11 @@ async function main() {
   const pres = await B.waitFor((m) => m.type === "presence" && m.disconnected === "w", 5000);
   ok(pres.disconnected === "w", "opponent disconnect detected (abandonment timer armed)");
 
-  // white reconnects with a fresh socket → must resume from persisted state
-  const W2 = client(`${WS}/api/game/${gameId}/ws?role=white&name=Alice&tc=3%2B2`);
+  // white reconnects with a fresh socket + the SAME session → resumes by uid
+  const W2 = client(`${WS}/api/game/${gameId}/ws?role=white&tc=3%2B2&token=${ra.token}`);
   await W2.ready;
   const resumed = await W2.waitFor((m) => Array.isArray(m.sans));
-  ok(resumed.status === "active" && resumed.white === "Alice" && resumed.black === "Bob", "reconnected into the same active game");
+  ok(resumed.status === "active" && resumed.white === aName && resumed.black === bName, "reconnected into the same active game");
   ok(resumed.sans.length === 2 && resumed.sans[0] === "e4" && resumed.sans[1] === "e5", "full move history preserved across reconnect");
 
   // and can keep playing — it's white's move

@@ -17,7 +17,9 @@ export function decodeTcn(tcn: string): TcnMove[] {
       promotion = PROMO.charAt(Math.floor((c2 - 64) / 3));
       c2 = c1 + (c1 < 16 ? -8 : 8) + ((c2 - 64) % 3) - 1;
     }
-    if (c1 > 75) continue; // crazyhouse drop — skip (standard chess only)
+    // standard-chess squares only: skip crazyhouse drops and any out-of-board index
+    // (a malformed promotion recompute could otherwise produce a bogus square)
+    if (c1 < 0 || c1 > 63 || c2 < 0 || c2 > 63) continue;
     out.push({ from: sqName(c1), to: sqName(c2), promotion });
   }
   return out;

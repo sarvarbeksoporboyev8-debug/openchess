@@ -209,7 +209,9 @@ class ChessGame {
   }
   move(from, to, promotion) {
     const legal = this.legalMoves();
-    const m = legal.find((x) => x.from === from && x.to === to && (!x.promotion || (promotion && x.promotion.toUpperCase() === promotion.toUpperCase())));
+    // default an omitted promotion piece to queen (universal convention) — never matches an illegal move
+    const wantPromo = promotion ? promotion.toUpperCase() : "Q";
+    const m = legal.find((x) => x.from === from && x.to === to && (!x.promotion || x.promotion.toUpperCase() === wantPromo));
     if (!m) return null;
     let san = this.sanFor(m, legal);
     const color = this.turn, moveNumber = this.fullmove;
@@ -228,10 +230,19 @@ class ChessGame {
   isThreefold() { return (this.positionCounts[this.posKey()] || 0) >= 3; }
   isFiftyMove() { return this.halfmove >= 100; }
   isInsufficient() {
-    const np = this.board.filter(Boolean).map(typeOf).filter((p) => p !== "K");
-    if (np.length === 0) return true;
-    if (np.length === 1 && (np[0] === "B" || np[0] === "N")) return true;
-    if (np.length === 2 && np.every((p) => p === "B")) return true;
+    // collect non-king material with the colour of the square each piece stands on
+    const pieces = [];
+    for (let i = 0; i < 64; i++) {
+      const p = this.board[i];
+      if (!p) continue;
+      const t = typeOf(p);
+      if (t !== "K") pieces.push({ t, sq: (((i >> 3) + (i & 7)) & 1) });
+    }
+    if (pieces.length === 0) return true; // K vs K
+    if (pieces.length === 1 && (pieces[0].t === "B" || pieces[0].t === "N")) return true; // K + lone minor vs K
+    // any number of bishops, ALL on the same square colour, and nothing else → no mate possible.
+    // Bishops on opposite colours (incl. KB vs KB opposite, or K+2-opp-bishops which is a forced win) are NOT insufficient.
+    if (pieces.every((p) => p.t === "B") && pieces.every((p) => p.sq === pieces[0].sq)) return true;
     return false;
   }
   isDraw() { return this.isStalemate() || this.isThreefold() || this.isFiftyMove() || this.isInsufficient(); }

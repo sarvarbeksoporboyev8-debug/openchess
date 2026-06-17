@@ -6,6 +6,19 @@ const TAU = 0.5; // system constant (volatility change constraint)
 
 export interface Glicko { rating: number; rd: number; vol: number }
 
+/**
+ * Pre-rating-period RD increase for an INACTIVE player (Glicko-2 step 6, applied
+ * `periods` times): phi* = sqrt(phi^2 + periods*sigma^2). Capped at the initial RD
+ * (350). Run from the scheduled handler so returning players are treated as
+ * appropriately uncertain again (prevents low-RD sandbagging / lock-in).
+ */
+export function inflateRD(p: Glicko, periods: number): Glicko {
+  if (periods <= 0) return p;
+  const phi = p.rd / SCALE;
+  const newPhi = Math.sqrt(phi * phi + periods * p.vol * p.vol);
+  return { ...p, rd: Math.min(350, SCALE * newPhi) };
+}
+
 const g = (phi: number) => 1 / Math.sqrt(1 + (3 * phi * phi) / (Math.PI * Math.PI));
 const E = (mu: number, muj: number, phij: number) => 1 / (1 + Math.exp(-g(phij) * (mu - muj)));
 

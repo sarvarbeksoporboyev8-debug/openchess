@@ -6,6 +6,119 @@ Legend: 🔴 blocker · 🟡 important · 🟢 polish
 
 ---
 
+## Security & production hardening pass — 2026-06-16
+
+A focused audit + hardening pass. Verified the existing core is sound (PBKDF2 auth,
+locked CORS allowlist, parameterized D1, server-authoritative move/rating logic,
+full frontend CSP via `public/_headers`). Fixes applied in this pass:
+
+- **Realtime seat integrity (was the one real cheat hole).** Live-game seats are now
+  bound to the worker-verified session `uid`, not a client-supplied name. Guests can
+  only spectate; nobody can take a seat another account holds; one account can't sit
+  on both sides (anti self-play). The worker now passes a trusted username to the
+  `GameRoom` (`index.ts` ws route) and strips any client-supplied identity.
+  *Regression-tested:* `multiplayer.mjs` proves an outsider requesting an occupied
+  seat is forced to spectator and their moves are ignored; `durable.mjs` proves
+  reconnect resumes by uid.
+- **API security headers.** Every API response now sends HSTS, `X-Content-Type-Options`,
+  `X-Frame-Options: DENY`, `Referrer-Policy`, `Permissions-Policy`, and a deny-by-default
+  CSP with `frame-ancestors 'none'` (WebSocket upgrades untouched).
+- **WS DoS guards.** `GameRoom` drops frames >2 KB before parsing and rate-limits each
+  socket to ≤40 msgs/5 s.
+- **`POST /api/games` hardened.** Now requires auth, can only attach the caller's own
+  id (no injecting games into other users' histories), is always unrated, and bounds
+  all fields (PGN ≤20 KB). It already could not move ratings.
+- **Input floors.** Password min 8 (was 6) + max length; email format validated.
+- **Avatar upload** restricted to raster types (no `image/svg+xml` script vector) with
+  a Content-Length pre-check.
+- **Frontend:** auto-logout on `401` (stale token cleared + `oc:unauthorized` event);
+  production source maps disabled.
+- **Tests:** new `security.mjs` suite (headers, CORS allowlist, auth gates, input
+  floors); `vitest` scoped to unit tests so it no longer fails on the Playwright spec.
+- **DR:** refreshed the prod D1 backup (now includes migration 0009) and added
+  `worker/scripts/backup.sh` for repeatable timestamped exports.
+- **CI/CD:** added a gated `deploy` job (manual `workflow_dispatch` from `main`, runs
+  only after the full test job passes).
+
+### Residual actions that require you (not code)
+
+- [ ] 🔴 **Add the `CLOUDFLARE_API_TOKEN` GitHub secret** (Workers + Pages + D1 edit) to
+  activate the gated deploy job. To make it auto-deploy on every push to `main`, add
+  `push` to the `deploy` job's `if` in `.github/workflows/ci.yml`.
+- [ ] 🟡 **Schedule backups.** Run `worker/scripts/backup.sh latest` on a cron (or the
+  `/schedule` agent) and store snapshots off-box (R2/encrypted). `worker/backups/` is
+  gitignored — never commit user data. Verify a restore once:
+  `npx wrangler d1 execute openchess --remote --file=backups/<snapshot>.sql` into a scratch DB.
+- [ ] 🟡 **Uptime + alerting.** Add an external uptime monitor on `/api/health` and a CF
+  Logpush/notification on error spikes (`error_log` table + `/api/admin/errors`).
+- [ ] 🟡 **Staging env.** Create a staging D1 + Worker and add `[env.staging]` to
+  `worker/wrangler.toml` so migrations/deploys can be rehearsed before prod:
+  `npx wrangler d1 create openchess-staging` then point an `env.staging` binding at it.
+- [ ] 🟡 **Bootstrap an admin** to reach `/api/admin/errors`:
+  `npx wrangler d1 execute openchess --remote --command "UPDATE users SET is_admin=1 WHERE username='<you>'"`.
+- [ ] 🟢 **Anti-cheat for rated GA** (engine-correlation signals) — fine to defer for
+  closed beta, blocker before opening *rated* play widely (see F3).
+
+---
+
+## Deep review + hardening pass 2 — 2026-06-17 (DEPLOYED)
+
+A multi-agent deep review (41 confirmed findings, adversarially verified) drove a
+second hardening batch, now live in prod (worker + pages, verified by the suite +
+a prod end-to-end smoke). Shipped:
+
+- **CRITICAL — client-controlled `rated`/`tid`/seat trust → authoritative pairing.**
+  The Lobby/Arena now bind each game DO->DO at pairing time (`/init`: players, tc,
+  rated, tid); the GameRoom no longer reads any of these from the client WS query
+  and seats only the matchmaker-authorized uid per colour. Closes rated-farming,
+  arena point-farming, and open-seat hijacking in one change. Game starts only when
+  both authorized seats are connected.
+- **HIGH** — logout now revokes Bearer sessions (not just the cookie); guest live
+  play required-auth (closes the seat-binding regression that hung guest games);
+  `isInsufficient()` is square-colour aware (no longer auto-draws K+2-opposite-bishop
+  forced wins / KB-vs-KB opposite); Arena pair/poll handshake persisted to DO
+  storage (survives eviction); `award()` gated on the tournament window + actual
+  membership (no post-buzzer points, no crediting non-members). Lobby handshake
+  persisted too.
+- **MEDIUM/LOW** — login timing-oracle closed (constant-cost verify on missing
+  user); study-like counter derived from row count (race-proof); correspondence
+  accept made atomic (`WHERE status='open'` + changes check); correspondence game
+  read gated to participants (IDOR); forum category clipped; broadcast result
+  enum-validated; puzzle attempt rate-limited + `ms` clamped + existence-checked;
+  correspondence `/move` + `/accept` rate-limited; promotion defaults to queen;
+  WS client reconnect uses exponential backoff + jitter (no reconnect storm) and
+  catches constructor throws; top-level React **ErrorBoundary** (no blank-screen on
+  stale-chunk after deploy); `.gitignore` env patterns. Engine unit tests added for
+  the insufficient-material + promotion fixes.
+
+### Batch 3 — every remaining confirmed finding (DEPLOYED 2026-06-17)
+
+- [x] 🟡 **`scheduled()` cron handler** (`[triggers] crons = ["17 * * * *"]`):
+  `error_log` 30-day retention, `games_live` 6h orphan cleanup, expired-session
+  deletion, + Glicko RD inflation. (`handleScheduled` in index.ts.)
+- [x] 🟡 **Glicko-2 RD inflation** for players idle ≥1 rating period (`inflateRD` in
+  glicko.ts, run from the cron) — returning players are uncertain again, killing
+  low-RD sandbagging/lock-in.
+- [x] 🟡 **Rating lost-update fixed** — each player's update applies independently
+  against the opponent's game-time snapshot with optimistic-concurrency retry on
+  `updated_at` (`applyOne` in ratings.ts); concurrent rated games can't clobber.
+- [x] 🟡 **Case-insensitive username/email** — `COLLATE NOCASE` unique indexes
+  (migration 0010) + NOCASE lookups; verified live (case-variant register → 409).
+- [x] 🟢 **Leaderboard index** `(category, rating DESC)` + `error_log(kind, ts)`
+  (migration 0010); **`decodeTcn`** out-of-board square guard; **import-fetch**
+  `redirect:'manual'` + 8s timeout; **"sign out everywhere"** (`/api/auth/logout-all`).
+
+### Two findings intentionally NOT changed (with rationale, not skips)
+
+- **corr `/move` O(1)-from-fen**: rejected — loading from stored FEN would lose the
+  repetition history `isThreefold()` needs, trading a correctness bug for a perf win.
+  The DoS is instead mitigated by the rate limit added in batch 2 (60/10min).
+- **Session sliding-window rotation**: the load-bearing gap (revoke a leaked token)
+  is covered by Bearer-aware logout + `logout-all` + cron pruning of expired rows.
+  Full rotation is a product/UX choice, deferred deliberately, not a security hole.
+
+---
+
 ## Milestone A — Integrity & safety (must do before any public exposure)
 Goal: no one can cheat ratings, no abuse vectors, locked-down surface.
 

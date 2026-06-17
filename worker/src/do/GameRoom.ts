@@ -65,36 +65,56 @@ export class GameRoom {
     const gi = parts.indexOf("game");
     if (gi >= 0 && parts[gi + 1] && !this.st.gameId) this.st.gameId = parts[gi + 1];
 
+    // Authoritative pairing. The Lobby/Arena (never a client — DOs have no public
+    // endpoint) calls this DO->DO at pairing time to bind the two players, time
+    // control, rated flag and tournament id. The client can no longer influence
+    // any of these via the WS query string.
+    if (url.pathname.endsWith("/init")) {
+      const b = (await req.json().catch(() => ({}))) as any;
+      if (this.st.status === "waiting" && this.st.whiteId == null && this.st.blackId == null) {
+        if (b.gameId) this.st.gameId = b.gameId;
+        this.st.whiteId = b.whiteId ?? null;
+        this.st.blackId = b.blackId ?? null;
+        this.st.white = b.whiteName ?? null;
+        this.st.black = b.blackName ?? null;
+        if (b.tc) this.st.tc = String(b.tc).replace(/ /g, "+");
+        this.st.rated = !!b.rated;
+        this.st.tid = b.tid != null ? Number(b.tid) || null : null;
+        await this.save();
+      }
+      return new Response(JSON.stringify({ ok: true }), { headers: { "content-type": "application/json" } });
+    }
+
     if (url.pathname.endsWith("/state")) return new Response(JSON.stringify(this.snapshot()), { headers: { "content-type": "application/json" } });
     if (req.headers.get("Upgrade") !== "websocket") return new Response("expected websocket", { status: 426 });
 
     const role = url.searchParams.get("role") || "spectator";
-    const name = url.searchParams.get("name") || "Guest";
     const uidStr = url.searchParams.get("uid");
     const uid = uidStr ? Number(uidStr) || null : null; // trusted: worker set it from the session
-    const tc = url.searchParams.get("tc");
-    if (tc && this.st.status === "waiting") this.st.tc = tc.replace(/ /g, "+");
-    const ratedQ = url.searchParams.get("rated");
-    if (ratedQ != null && this.st.status === "waiting") this.st.rated = ratedQ === "1" || ratedQ === "true";
-    const tidQ = url.searchParams.get("tid");
-    if (tidQ && this.st.status === "waiting") this.st.tid = Number(tidQ) || null;
 
     const pair = new WebSocketPair();
     const client = pair[0], server = pair[1];
     this.state.acceptWebSocket(server);
 
-    // claim a seat (or reconnect to an existing one); spectate otherwise
+    // Seats are pre-bound to specific uids by the matchmaker (see /init). A socket
+    // is seated only if its verified uid matches the authorized player for that
+    // colour; everyone else (incl. guests / strangers who learn the gameId)
+    // spectates. The display name comes from the pairing record, never the client.
     let assigned: "white" | "black" | "spectator" = "spectator";
-    if (role === "white" && (!this.st.white || this.st.white === name)) { this.st.white = name; if (uid != null) this.st.whiteId = uid; assigned = "white"; }
-    else if (role === "black" && (!this.st.black || this.st.black === name)) { this.st.black = name; if (uid != null) this.st.blackId = uid; assigned = "black"; }
-    server.serializeAttachment({ role: assigned, name });
+    if (uid != null) {
+      if (this.st.whiteId === uid) assigned = "white";
+      else if (this.st.blackId === uid) assigned = "black";
+    }
+    const myName = assigned === "white" ? this.st.white : assigned === "black" ? this.st.black : "Spectator";
+    server.serializeAttachment({ role: assigned, name: myName });
 
     // a reconnect of the abandoning side cancels the abandonment timer
     const myColor: Color | null = assigned === "white" ? "w" : assigned === "black" ? "b" : null;
     if (myColor && this.st.abandon && this.st.abandon.color === myColor) { this.st.abandon = null; this.armAlarm(); }
 
     await this.save();
-    if (this.st.white && this.st.black && this.st.status === "waiting") this.startGame();
+    // start only once BOTH seats are held by a connected socket
+    if (this.st.status === "waiting" && this.connected("w") && this.connected("b")) this.startGame();
 
     server.send(JSON.stringify({ type: "init", role: assigned, ...this.snapshot() }));
     this.broadcastPresence();
@@ -153,7 +173,18 @@ export class GameRoom {
     return this.state.getWebSockets().some((s) => s !== except && this.roleOf(s) === want);
   }
 
+  // best-effort per-socket flood guard (resets on hibernation, which only happens
+  // when idle) — moves/chat are tiny, so this never bites legitimate play.
+  private msgTimes = new WeakMap<WebSocket, number[]>();
+
   async webSocketMessage(ws: WebSocket, raw: any) {
+    // drop oversized frames before parsing — bounds memory and kills JSON-bomb DoS
+    const size = typeof raw === "string" ? raw.length : raw?.byteLength ?? 0;
+    if (size > 2048) return;
+    const tnow = Date.now();
+    const times = (this.msgTimes.get(ws) || []).filter((t) => tnow - t < 5000);
+    if (times.length >= 40) return; // >40 msgs / 5s from one socket = flood
+    times.push(tnow); this.msgTimes.set(ws, times);
     let msg: any;
     try { msg = JSON.parse(raw); } catch { return; }
     const role = this.roleOf(ws);

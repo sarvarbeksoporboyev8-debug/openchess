@@ -2,6 +2,10 @@ node_modules
 dist
 .wrangler
 *.local
+.env
+.env.*
+.dev.vars
+worker/.dev.vars
 worker/backups
 _reference
 test-results

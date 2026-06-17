@@ -27,7 +27,12 @@ async function req<T>(path: string, opts: RequestInit = {}): Promise<T> {
   if (tok) headers["Authorization"] = `Bearer ${tok}`;
   const res = await fetch(BASE + path, { credentials: "include", ...opts, headers });
   const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error((data as any).error || `HTTP ${res.status}`);
+  if (!res.ok) {
+    // an expired/invalid session: drop the stale token so the UI falls back to
+    // signed-out instead of retrying with a dead credential
+    if (res.status === 401 && getToken()) { setToken(null); window.dispatchEvent(new Event("oc:unauthorized")); }
+    throw new Error((data as any).error || `HTTP ${res.status}`);
+  }
   return data as T;
 }
 

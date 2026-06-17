@@ -9,6 +9,11 @@ account_id = "3e68b38dd23202c2d7c2e0b637f5d87b"
 [observability]
 enabled = true
 
+# hourly maintenance: error_log/session/games_live pruning + Glicko RD inflation
+# (see handleScheduled in src/index.ts)
+[triggers]
+crons = ["17 * * * *"]
+
 # D1 database
 [[d1_databases]]
 binding = "DB"

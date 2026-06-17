@@ -5,6 +5,7 @@ import { cors } from "hono/cors";
 import { getCookie, setCookie, deleteCookie } from "hono/cookie";
 import { hashPassword, verifyPassword, newSessionToken, SESSION_TTL_MS } from "./auth";
 import { CATEGORIES, applyRatings } from "./ratings";
+import { inflateRD } from "./glicko";
 import { ChessGame } from "../../src/engine/chess.js";
 import { decodeTcn } from "./tcn";
 
@@ -33,6 +34,21 @@ function allowedOrigin(o: string | undefined): string {
   return "";
 }
 app.use("*", cors({ origin: (o) => allowedOrigin(o), credentials: true }));
+
+// Security headers on every response. The API only ever returns JSON or opaque
+// binary (avatars), so a deny-by-default CSP + hard anti-framing is safe here and
+// shuts down clickjacking / MIME-sniffing / referrer leakage. The WebSocket
+// upgrade (101) response is left untouched.
+app.use("*", async (c, next) => {
+  await next();
+  if (c.res.status === 101) return;
+  c.header("X-Content-Type-Options", "nosniff");
+  c.header("X-Frame-Options", "DENY");
+  c.header("Referrer-Policy", "strict-origin-when-cross-origin");
+  c.header("Strict-Transport-Security", "max-age=63072000; includeSubDomains; preload");
+  c.header("Permissions-Policy", "geolocation=(), microphone=(), camera=()");
+  c.header("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'; base-uri 'none'");
+});
 
 // per-(bucket, IP) sliding-window rate limit. Returns true if the request is allowed.
 async function rateOk(c: any, bucket: string, limit: number, windowMs: number): Promise<boolean> {
@@ -82,9 +98,11 @@ app.post("/api/auth/register", async (c) => {
   const { username, email, password } = await c.req.json().catch(() => ({}));
   if (!username || !email || !password) return c.json({ error: "username, email, password required" }, 400);
   if (!/^[a-zA-Z0-9_]{3,20}$/.test(username)) return c.json({ error: "username must be 3-20 chars (letters, digits, underscore)" }, 400);
-  if (String(password).length < 6) return c.json({ error: "password must be at least 6 characters" }, 400);
+  if (String(password).length < 8) return c.json({ error: "password must be at least 8 characters" }, 400);
+  if (String(password).length > 200) return c.json({ error: "password too long" }, 400);
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(email)) || String(email).length > 254) return c.json({ error: "valid email required" }, 400);
 
-  const exists = await c.env.DB.prepare("SELECT id FROM users WHERE username = ? OR email = ?").bind(username, email).first();
+  const exists = await c.env.DB.prepare("SELECT id FROM users WHERE username = ? COLLATE NOCASE OR email = ? COLLATE NOCASE").bind(username, email).first();
   if (exists) return c.json({ error: "username or email already taken" }, 409);
 
   const { hash, salt } = await hashPassword(password);
@@ -104,16 +122,32 @@ app.post("/api/auth/login", async (c) => {
   if (!(await rateOk(c, "login", 15, 600000))) return tooMany(c); // 15 / 10min / IP
   const { usernameOrEmail, password } = await c.req.json().catch(() => ({}));
   if (!usernameOrEmail || !password) return c.json({ error: "usernameOrEmail and password required" }, 400);
-  const u = await c.env.DB.prepare("SELECT id, pw_hash, pw_salt FROM users WHERE username = ? OR email = ?").bind(usernameOrEmail, usernameOrEmail).first<{ id: number; pw_hash: string; pw_salt: string }>();
-  if (!u || !(await verifyPassword(password, u.pw_hash, u.pw_salt))) return c.json({ error: "invalid credentials" }, 401);
+  const u = await c.env.DB.prepare("SELECT id, pw_hash, pw_salt FROM users WHERE username = ? COLLATE NOCASE OR email = ? COLLATE NOCASE").bind(usernameOrEmail, usernameOrEmail).first<{ id: number; pw_hash: string; pw_salt: string }>();
+  // run the PBKDF2 verify even when the user is missing, so login latency can't be
+  // used as a username/email-existence oracle (constant work on both paths)
+  if (!u) { await verifyPassword(password, "0".repeat(64), "0".repeat(32)); return c.json({ error: "invalid credentials" }, 401); }
+  if (!(await verifyPassword(password, u.pw_hash, u.pw_salt))) return c.json({ error: "invalid credentials" }, 401);
   await c.env.DB.prepare("UPDATE users SET last_seen = ? WHERE id = ?").bind(now(), u.id).run();
   const token = await startSession(c, u.id);
   return c.json({ user: await publicUser(c.env, u.id), token });
 });
 
 app.post("/api/auth/logout", async (c) => {
-  const token = getCookie(c, "oc_session");
+  // revoke the session by whichever transport carried it — cross-origin clients
+  // authenticate with the Bearer token, so a cookie-only logout never revoked them
+  const auth = c.req.header("authorization");
+  const token = (auth && auth.startsWith("Bearer ") ? auth.slice(7) : null) || getCookie(c, "oc_session");
   if (token) await c.env.DB.prepare("DELETE FROM sessions WHERE token = ?").bind(token).run();
+  deleteCookie(c, "oc_session", { path: "/" });
+  return c.json({ ok: true });
+});
+
+// revoke every session for the account ("sign out everywhere") — the recourse for
+// a suspected-leaked token, since there is no password-change flow yet
+app.post("/api/auth/logout-all", async (c) => {
+  const uid = requireUser(c);
+  if (!uid) return c.json({ error: "sign in" }, 401);
+  await c.env.DB.prepare("DELETE FROM sessions WHERE user_id = ?").bind(uid).run();
   deleteCookie(c, "oc_session", { path: "/" });
   return c.json({ ok: true });
 });
@@ -135,7 +169,7 @@ async function startSession(c: any, userId: number): Promise<string> {
 
 // --- profiles ---
 app.get("/api/users/:username", async (c) => {
-  const u = await c.env.DB.prepare("SELECT id FROM users WHERE username = ?").bind(c.req.param("username")).first<{ id: number }>();
+  const u = await c.env.DB.prepare("SELECT id FROM users WHERE username = ? COLLATE NOCASE").bind(c.req.param("username")).first<{ id: number }>();
   if (!u) return c.json({ error: "not found" }, 404);
   const profile = await publicUser(c.env, u.id);
   const games = await c.env.DB.prepare("SELECT id, white_name, black_name, result, category, time_control, created_at FROM games WHERE white_id = ? OR black_id = ? ORDER BY created_at DESC LIMIT 20").bind(u.id, u.id).all();
@@ -168,7 +202,7 @@ app.post("/api/forum/threads", async (c) => {
   if (String(title).length > 140 || String(body).length > 8000) return c.json({ error: "title/body too long" }, 400);
   const u = await c.env.DB.prepare("SELECT username FROM users WHERE id = ?").bind(uid).first<{ username: string }>();
   const ts = now();
-  const res = await c.env.DB.prepare("INSERT INTO forum_threads (author_id, author_name, category, title, body, created_at, last_at) VALUES (?,?,?,?,?,?,?)").bind(uid, u!.username, category, title, body, ts, ts).run();
+  const res = await c.env.DB.prepare("INSERT INTO forum_threads (author_id, author_name, category, title, body, created_at, last_at) VALUES (?,?,?,?,?,?,?)").bind(uid, u!.username, String(category).slice(0, 40), title, body, ts, ts).run();
   return c.json({ id: res.meta.last_row_id }, 201);
 });
 
@@ -202,7 +236,7 @@ app.post("/api/forum/threads/:id/posts", async (c) => {
 app.post("/api/follow/:username", async (c) => {
   const uid = requireUser(c);
   if (!uid) return c.json({ error: "sign in to follow" }, 401);
-  const target = await c.env.DB.prepare("SELECT id FROM users WHERE username = ?").bind(c.req.param("username")).first<{ id: number }>();
+  const target = await c.env.DB.prepare("SELECT id FROM users WHERE username = ? COLLATE NOCASE").bind(c.req.param("username")).first<{ id: number }>();
   if (!target) return c.json({ error: "not found" }, 404);
   if (target.id === uid) return c.json({ error: "cannot follow yourself" }, 400);
   await c.env.DB.prepare("INSERT OR IGNORE INTO follows (follower_id, followee_id, created_at) VALUES (?,?,?)").bind(uid, target.id, now()).run();
@@ -211,7 +245,7 @@ app.post("/api/follow/:username", async (c) => {
 app.delete("/api/follow/:username", async (c) => {
   const uid = requireUser(c);
   if (!uid) return c.json({ error: "sign in" }, 401);
-  const target = await c.env.DB.prepare("SELECT id FROM users WHERE username = ?").bind(c.req.param("username")).first<{ id: number }>();
+  const target = await c.env.DB.prepare("SELECT id FROM users WHERE username = ? COLLATE NOCASE").bind(c.req.param("username")).first<{ id: number }>();
   if (!target) return c.json({ error: "not found" }, 404);
   await c.env.DB.prepare("DELETE FROM follows WHERE follower_id = ? AND followee_id = ?").bind(uid, target.id).run();
   return c.json({ following: false });
@@ -266,11 +300,10 @@ app.post("/api/studies/:id/like", async (c) => {
   if (!uid) return c.json({ error: "sign in" }, 401);
   const id = c.req.param("id");
   const exists = await c.env.DB.prepare("SELECT 1 FROM study_likes WHERE study_id = ? AND user_id = ?").bind(id, uid).first();
-  if (exists) {
-    await c.env.DB.batch([c.env.DB.prepare("DELETE FROM study_likes WHERE study_id = ? AND user_id = ?").bind(id, uid), c.env.DB.prepare("UPDATE studies SET likes = MAX(0, likes - 1) WHERE id = ?").bind(id)]);
-  } else {
-    await c.env.DB.batch([c.env.DB.prepare("INSERT OR IGNORE INTO study_likes (study_id, user_id) VALUES (?,?)").bind(id, uid), c.env.DB.prepare("UPDATE studies SET likes = likes + 1 WHERE id = ?").bind(id)]);
-  }
+  if (exists) await c.env.DB.prepare("DELETE FROM study_likes WHERE study_id = ? AND user_id = ?").bind(id, uid).run();
+  else await c.env.DB.prepare("INSERT OR IGNORE INTO study_likes (study_id, user_id) VALUES (?,?)").bind(id, uid).run();
+  // derive the counter from the actual like rows so concurrent toggles can't drift it
+  await c.env.DB.prepare("UPDATE studies SET likes = (SELECT COUNT(*) FROM study_likes WHERE study_id = ?) WHERE id = ?").bind(id, id).run();
   const s = await c.env.DB.prepare("SELECT likes FROM studies WHERE id = ?").bind(id).first<{ likes: number }>();
   return c.json({ liked: !exists, likes: s?.likes || 0 });
 });
@@ -300,13 +333,24 @@ app.get("/api/leaderboard", async (c) => {
 // updates happen ONLY inside the authoritative GameRoom (see do/GameRoom.ts) — a
 // client can never move ratings by posting a result here.
 app.post("/api/games", async (c) => {
+  // Saving a game to a library requires sign-in. These rows are always unrated
+  // (rated games are written authoritatively by the GameRoom DO, never here), and
+  // an account can only ever attach its OWN id — never inject games into another
+  // user's history — so player ids are clamped to the caller's uid.
+  const uid = requireUser(c);
+  if (!uid) return c.json({ error: "sign in to save games" }, 401);
+  if (!(await rateOk(c, "savegame", 60, 600000))) return tooMany(c); // 60 / 10min / IP
   const b = await c.req.json().catch(() => ({}));
-  const { whiteId = null, blackId = null, whiteName, blackName, result, termination = null, category = null, timeControl = null, pgn = null, fenFinal = null, ply = 0 } = b;
+  let { whiteId = null, blackId = null } = b;
+  const { whiteName, blackName, result, termination = null, category = null, timeControl = null, pgn = null, fenFinal = null, ply = 0 } = b;
   if (!whiteName || !blackName || !["1-0", "0-1", "1/2-1/2"].includes(result)) return c.json({ error: "whiteName, blackName, valid result required" }, 400);
+  if (whiteId != null && Number(whiteId) !== uid) whiteId = null;
+  if (blackId != null && Number(blackId) !== uid) blackId = null;
+  const clip = (s: any, n: number) => (s == null ? null : String(s).slice(0, n));
 
   const res = await c.env.DB.prepare(
     "INSERT INTO games (white_id, black_id, white_name, black_name, result, termination, category, time_control, rated, pgn, fen_final, ply, created_at) VALUES (?,?,?,?,?,?,?,?,0,?,?,?,?)"
-  ).bind(whiteId, blackId, whiteName, blackName, result, termination, category, timeControl, pgn, fenFinal, ply, now()).run();
+  ).bind(whiteId, blackId, clip(whiteName, 40), clip(blackName, 40), result, clip(termination, 40), clip(category, 20), clip(timeControl, 20), clip(pgn, 20000), clip(fenFinal, 120), Math.max(0, Math.min(2000, Number(ply) || 0)), now()).run();
 
   return c.json({ id: res.meta.last_row_id, ratingDelta: null }, 201);
 });
@@ -323,12 +367,14 @@ app.get("/api/puzzles/next", async (c) => {
 });
 
 app.post("/api/puzzles/:id/attempt", async (c) => {
+  if (!(await rateOk(c, "puzzle", 120, 600000))) return tooMany(c);
   const userId = c.get("userId");
   const puzzleId = c.req.param("id");
   const { solved, ms = null } = await c.req.json().catch(() => ({}));
-  await c.env.DB.prepare("UPDATE puzzles SET plays = plays + 1 WHERE id = ?").bind(puzzleId).run();
-  if (userId) {
-    await c.env.DB.prepare("INSERT INTO puzzle_attempts (user_id, puzzle_id, solved, ms, created_at) VALUES (?,?,?,?,?)").bind(userId, puzzleId, solved ? 1 : 0, ms, now()).run();
+  const cleanMs = ms == null ? null : Math.max(0, Math.min(3_600_000, Number(ms) || 0));
+  const upd = await c.env.DB.prepare("UPDATE puzzles SET plays = plays + 1 WHERE id = ?").bind(puzzleId).run();
+  if (userId && upd.meta.changes) {
+    await c.env.DB.prepare("INSERT INTO puzzle_attempts (user_id, puzzle_id, solved, ms, created_at) VALUES (?,?,?,?,?)").bind(userId, puzzleId, solved ? 1 : 0, cleanMs, now()).run();
   }
   return c.json({ ok: true });
 });
@@ -339,7 +385,10 @@ app.put("/api/me/avatar", async (c) => {
   const userId = c.get("userId");
   if (!userId) return c.json({ error: "not authenticated" }, 401);
   const ct = c.req.header("content-type") || "application/octet-stream";
-  if (!ct.startsWith("image/")) return c.json({ error: "image content-type required" }, 400);
+  // raster only — SVG can carry script and would XSS when an avatar URL is opened directly
+  if (!["image/jpeg", "image/png", "image/webp", "image/gif"].includes(ct)) return c.json({ error: "avatar must be a JPEG, PNG, WebP or GIF image" }, 400);
+  const declared = Number(c.req.header("content-length") || 0);
+  if (declared > 1_000_000) return c.json({ error: "avatar too large (max 1MB)" }, 413);
   const body = await c.req.arrayBuffer();
   if (body.byteLength > 1_000_000) return c.json({ error: "avatar too large (max 1MB)" }, 413);
   const key = `avatars/${userId}-${Date.now()}`;
@@ -368,9 +417,13 @@ async function displayName(env: Env, userId: number | null): Promise<{ name: str
 }
 
 app.post("/api/lobby/seek", async (c) => {
+  // live play is logged-in-only: seats are bound to the account, so a guest seek
+  // would pair into a room it can never be seated in. Require auth here.
+  const uid = requireUser(c);
+  if (!uid) return c.json({ error: "sign in to play online" }, 401);
   if (!(await rateOk(c, "seek", 30, 60000))) return tooMany(c); // 30 / min / IP
   const b = await c.req.json().catch(() => ({} as any));
-  const { name, userId } = await displayName(c.env, c.get("userId"));
+  const { name, userId } = await displayName(c.env, uid);
   const res = await lobby(c.env).fetch("https://lobby/", { method: "POST", body: JSON.stringify({ action: "seek", tc: b.tc || "5+3", rated: !!b.rated, name, userId }) });
   return new Response(res.body, { headers: { "content-type": "application/json" } });
 });
@@ -400,7 +453,7 @@ app.get("/api/import/game", async (c) => {
       const type = cc && cc[1] && /live|daily/i.test(cc[1]) ? cc[1].toLowerCase() : "live";
       const id = cc ? cc[cc.length - 1] : raw.match(/(\d{6,})/)?.[1];
       if (!id) return c.json({ error: "could not find a game id in that chess.com link" }, 400);
-      const res = await fetch(`https://www.chess.com/callback/${type}/game/${id}`, { headers: { "User-Agent": UA, Accept: "application/json" } });
+      const res = await fetch(`https://www.chess.com/callback/${type}/game/${id}`, { headers: { "User-Agent": UA, Accept: "application/json" }, redirect: "manual", signal: AbortSignal.timeout(8000) });
       if (!res.ok) return c.json({ error: `chess.com returned ${res.status}` }, 502);
       const data: any = await res.json();
       const g = data.game || {};
@@ -421,7 +474,7 @@ app.get("/api/import/game", async (c) => {
     // lichess — has a public PGN export
     const lc = raw.match(/lichess\.org\/(\w{8})/);
     if (lc) {
-      const res = await fetch(`https://lichess.org/game/export/${lc[1]}?clocks=false&evals=false&literate=false`, { headers: { Accept: "application/x-chess-pgn", "User-Agent": UA } });
+      const res = await fetch(`https://lichess.org/game/export/${lc[1]}?clocks=false&evals=false&literate=false`, { headers: { Accept: "application/x-chess-pgn", "User-Agent": UA }, redirect: "manual", signal: AbortSignal.timeout(8000) });
       if (!res.ok) return c.json({ error: `lichess returned ${res.status}` }, 502);
       const pgn = await res.text();
       const head = (k: string) => pgn.match(new RegExp(`\\[${k} "([^"]*)"`))?.[1] || "";
@@ -474,9 +527,10 @@ app.post("/api/broadcasts/:id/games", async (c) => {
   if (!b) return c.json({ error: "not found" }, 404);
   if (b.owner_id !== uid) return c.json({ error: "not your broadcast" }, 403);
   const { round = 1, boardNo = 1, white = "?", black = "?", result = "*", pgn = "" } = await c.req.json().catch(() => ({}));
+  const cleanResult = ["1-0", "0-1", "1/2-1/2", "*"].includes(result) ? result : "*";
   await c.env.DB.prepare(
     "INSERT INTO broadcast_games (broadcast_id, round, board_no, white, black, result, pgn, updated_at) VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(broadcast_id, round, board_no) DO UPDATE SET white=excluded.white, black=excluded.black, result=excluded.result, pgn=excluded.pgn, updated_at=excluded.updated_at"
-  ).bind(c.req.param("id"), +round, +boardNo, String(white).slice(0, 60), String(black).slice(0, 60), result, String(pgn).slice(0, 20000), now()).run();
+  ).bind(c.req.param("id"), +round, +boardNo, String(white).slice(0, 60), String(black).slice(0, 60), cleanResult, String(pgn).slice(0, 20000), now()).run();
   return c.json({ ok: true });
 });
 
@@ -531,12 +585,13 @@ app.post("/api/tournaments/:id/pair", async (c) => {
   const uid = requireUser(c);
   if (!uid) return c.json({ error: "sign in" }, 401);
   const id = c.req.param("id");
-  const t = await c.env.DB.prepare("SELECT id, starts_at, duration_min FROM tournaments WHERE id = ?").bind(id).first<any>();
+  const t = await c.env.DB.prepare("SELECT id, starts_at, duration_min, tc, rated FROM tournaments WHERE id = ?").bind(id).first<any>();
   if (!t || tStatus(t) !== "active") return c.json({ error: "tournament is not running" }, 400);
   const joined = await c.env.DB.prepare("SELECT 1 FROM tournament_players WHERE tournament_id = ? AND user_id = ?").bind(id, uid).first();
   if (!joined) return c.json({ error: "join the tournament first" }, 400);
   const u = await c.env.DB.prepare("SELECT username FROM users WHERE id = ?").bind(uid).first<{ username: string }>();
-  const res = await arena(c.env, id).fetch("https://arena/", { method: "POST", body: JSON.stringify({ action: "pair", tid: +id, uid, name: u!.username }) });
+  // pass the tournament's authoritative tc/rated so the Arena can bind them into the room
+  const res = await arena(c.env, id).fetch("https://arena/", { method: "POST", body: JSON.stringify({ action: "pair", tid: +id, uid, name: u!.username, tc: t.tc, rated: !!t.rated }) });
   return new Response(res.body, { headers: { "content-type": "application/json" } });
 });
 
@@ -576,13 +631,16 @@ app.get("/api/correspondence/open", async (c) => {
 app.post("/api/correspondence/:id/accept", async (c) => {
   const uid = requireUser(c);
   if (!uid) return c.json({ error: "sign in" }, 401);
+  if (!(await rateOk(c, "corr", 20, 600000))) return tooMany(c);
   const g = await c.env.DB.prepare("SELECT * FROM corr_games WHERE id = ?").bind(c.req.param("id")).first<any>();
   if (!g) return c.json({ error: "not found" }, 404);
   if (g.status !== "open") return c.json({ error: "already started" }, 400);
   if (g.creator_id === uid) return c.json({ error: "cannot accept your own challenge" }, 400);
   const u = await c.env.DB.prepare("SELECT username FROM users WHERE id = ?").bind(uid).first<{ username: string }>();
   const fillWhite = g.white_id == null;
-  await c.env.DB.prepare(`UPDATE corr_games SET ${fillWhite ? "white_id = ?, white_name = ?" : "black_id = ?, black_name = ?"}, status = 'active', last_move_at = ? WHERE id = ?`).bind(uid, u!.username, now(), g.id).run();
+  // claim atomically: only the first acceptor of a still-open game wins the seat
+  const res = await c.env.DB.prepare(`UPDATE corr_games SET ${fillWhite ? "white_id = ?, white_name = ?" : "black_id = ?, black_name = ?"}, status = 'active', last_move_at = ? WHERE id = ? AND status = 'open'`).bind(uid, u!.username, now(), g.id).run();
+  if (!res.meta.changes) return c.json({ error: "already started" }, 409);
   return c.json({ id: g.id });
 });
 
@@ -597,12 +655,16 @@ app.get("/api/correspondence/:id", async (c) => {
   const uid = requireUser(c);
   const g = await c.env.DB.prepare("SELECT * FROM corr_games WHERE id = ?").bind(c.req.param("id")).first<any>();
   if (!g) return c.json({ error: "not found" }, 404);
+  // open challenges are public; an in-progress/finished game's moves are visible
+  // only to its two participants (otherwise a third party could engine-feed a player)
+  if (g.status !== "open" && uid !== g.white_id && uid !== g.black_id) return c.json({ error: "not found" }, 404);
   return c.json({ game: corrView(g, uid), moves: JSON.parse(g.moves || "[]") });
 });
 
 app.post("/api/correspondence/:id/move", async (c) => {
   const uid = requireUser(c);
   if (!uid) return c.json({ error: "sign in" }, 401);
+  if (!(await rateOk(c, "corr_move", 60, 600000))) return tooMany(c);
   const { from, to, promo = null } = await c.req.json().catch(() => ({}));
   const g = await c.env.DB.prepare("SELECT * FROM corr_games WHERE id = ?").bind(c.req.param("id")).first<any>();
   if (!g) return c.json({ error: "not found" }, 404);
@@ -645,6 +707,8 @@ app.get("/api/game/:id/ws", async (c) => {
     const row = await c.env.DB.prepare("SELECT user_id, expires_at FROM sessions WHERE token = ?").bind(token).first<{ user_id: number; expires_at: number }>();
     if (row && row.expires_at > now()) uid = row.user_id;
   }
+  // identity reaches the GameRoom ONLY as the verified uid; seats are bound to the
+  // matchmaker's pairing record, so client-supplied role/name/rated/tid are ignored.
   url.searchParams.delete("token");
   url.searchParams.set("uid", uid != null ? String(uid) : "");
   const stub = c.env.GAME_ROOM.get(c.env.GAME_ROOM.idFromName(c.req.param("id")));
@@ -691,8 +755,31 @@ app.onError((err: any, c) => {
   return c.json({ error: "internal error" }, 500);
 });
 
+// --- scheduled maintenance (cron — see [triggers] in wrangler.toml) ---
+async function handleScheduled(_controller: ScheduledController, env: Env, _ctx: ExecutionContext) {
+  const t = now();
+  const DAY = 86400000;
+  // retention + orphan cleanup — these tables only ever grow otherwise
+  await env.DB.prepare("DELETE FROM error_log WHERE ts < ?").bind(t - 30 * DAY).run();        // 30-day error-log retention
+  await env.DB.prepare("DELETE FROM games_live WHERE started_at < ?").bind(t - 6 * 3600000).run(); // live rows orphaned by DO eviction
+  await env.DB.prepare("DELETE FROM sessions WHERE expires_at < ?").bind(t).run();             // expired session rows
+  // Glicko-2 RD inflation for players idle >= 1 rating period (1 day): a returning
+  // player should be treated as uncertain again (prevents low-RD sandbagging/lock-in).
+  const stale = await env.DB.prepare("SELECT user_id, category, rating, rd, vol, updated_at FROM ratings WHERE games > 0 AND rd < 350 AND updated_at < ?").bind(t - DAY).all();
+  for (const r of (stale.results as any[])) {
+    const periods = Math.floor((t - r.updated_at) / DAY);
+    const inflated = inflateRD({ rating: r.rating, rd: r.rd, vol: r.vol }, periods);
+    if (inflated.rd <= r.rd) continue;
+    // guard on updated_at so a game finishing concurrently isn't clobbered
+    await env.DB.prepare("UPDATE ratings SET rd = ?, updated_at = ? WHERE user_id = ? AND category = ? AND updated_at = ?").bind(inflated.rd, t, r.user_id, r.category, r.updated_at).run();
+  }
+}
+
 export { GameRoom } from "./do/GameRoom";
 export { Lobby } from "./do/Lobby";
 export { RateLimiter } from "./do/RateLimiter";
 export { Arena } from "./do/Arena";
-export default app;
+export default {
+  fetch: (req: Request, env: Env, ctx: ExecutionContext) => app.fetch(req, env, ctx),
+  scheduled: handleScheduled,
+};

@@ -47,22 +47,43 @@ export class GameSocket {
   role: "white" | "black" | "spectator" = "spectator";
   private h: GameSocketHandlers;
 
+  private attempt = 0;
+  private retryTimer: ReturnType<typeof setTimeout> | null = null;
+
   constructor(gameId: string, role: string, name: string, tc: string, h: GameSocketHandlers, rated = false, tid?: string | null) {
     this.h = h;
     const tok = getToken();
-    let q = `role=${encodeURIComponent(role)}&name=${encodeURIComponent(name)}&tc=${encodeURIComponent(tc)}&rated=${rated ? 1 : 0}`;
-    if (tid) q += `&tid=${encodeURIComponent(tid)}`; // tournament game → result reports to the Arena
-    if (tok) q += `&token=${encodeURIComponent(tok)}`; // worker validates → trusted uid for rated games
+    // identity + seat come from the verified token / matchmaker pairing record; the
+    // server ignores client-supplied role/name/rated/tid, so only role (a display
+    // hint) and the token are sent.
+    let q = `role=${encodeURIComponent(role)}`;
+    if (tok) q += `&token=${encodeURIComponent(tok)}`;
     this.url = `${wsBase}/api/game/${gameId}/ws?${q}`;
     this.connect();
   }
 
   private connect() {
-    this.ws = new WebSocket(this.url);
+    if (this.closed) return;
+    try {
+      this.ws = new WebSocket(this.url);
+    } catch {
+      // synchronous throw (bad URL / CSP-blocked origin) → retry with backoff
+      this.scheduleReconnect();
+      return;
+    }
+    this.ws.addEventListener("open", () => { this.attempt = 0; });
     this.ws.addEventListener("message", (e) => this.onMessage(e));
-    // auto-reconnect: the room is durable, so reconnecting replays the current state
-    this.ws.addEventListener("close", () => { if (!this.closed) setTimeout(() => this.connect(), 1000); });
+    // auto-reconnect with exponential backoff + jitter, so N tabs don't synchronise
+    // a 1/s reconnect storm against a momentarily-down backend
+    this.ws.addEventListener("close", () => this.scheduleReconnect());
     this.ws.addEventListener("error", () => { try { this.ws.close(); } catch {} });
+  }
+
+  private scheduleReconnect() {
+    if (this.closed || this.retryTimer) return;
+    const delay = Math.min(30000, 1000 * 2 ** this.attempt) + Math.random() * 1000;
+    this.attempt++;
+    this.retryTimer = setTimeout(() => { this.retryTimer = null; this.connect(); }, delay);
   }
 
   private onMessage(e: MessageEvent) {
@@ -81,7 +102,7 @@ export class GameSocket {
   resign() { this.send({ t: "resign" }); }
   offerDraw() { this.send({ t: "draw" }); }
   chat(text: string) { this.send({ t: "chat", text }); }
-  close() { this.closed = true; try { this.ws.close(); } catch {} }
+  close() { this.closed = true; if (this.retryTimer) { clearTimeout(this.retryTimer); this.retryTimer = null; } try { this.ws.close(); } catch {} }
 
   private send(o: unknown) { try { this.ws.send(JSON.stringify(o)); } catch {} }
 }

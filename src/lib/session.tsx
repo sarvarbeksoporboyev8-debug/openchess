@@ -23,6 +23,12 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     finally { setLoading(false); }
   };
   useEffect(() => { refresh(); }, []);
+  // when any API call hits an expired session, drop the user immediately
+  useEffect(() => {
+    const onUnauth = () => setUser(null);
+    window.addEventListener("oc:unauthorized", onUnauth);
+    return () => window.removeEventListener("oc:unauthorized", onUnauth);
+  }, []);
 
   const login = async (id: string, pw: string) => { const { user } = await api.login(id, pw); setUser(user); };
   const register = async (u: string, e: string, pw: string) => { const { user } = await api.register(u, e, pw); setUser(user); };
