@@ -18,8 +18,14 @@ export default function OnlineGame() {
   const { user } = useSession();
   const [, force] = useReducer((n) => n + 1, 0);
 
-  const spectator = !sp.get("color");
-  const myColor: Side = sp.get("color") === "black" ? "b" : "w";
+  // the server (GameRoom) is authoritative about which seat we actually hold; the
+  // ?color URL param is only a hint used until the first state arrives. An expired
+  // token or a matchmaking edge case can leave us as a spectator, and we must not
+  // render an interactive board that silently drops our moves.
+  const roleRef = useRef<"white" | "black" | "spectator" | null>(null);
+  const serverRole = roleRef.current;
+  const spectator = serverRole ? serverRole === "spectator" : !sp.get("color");
+  const myColor: Side = serverRole === "black" || (!serverRole && sp.get("color") === "black") ? "b" : "w";
   const tc = sp.get("tc") || "5+3";
   const rated = sp.get("rated") === "1";
   const tid = sp.get("tid");
@@ -42,7 +48,12 @@ export default function OnlineGame() {
     const name = user?.username || "Guest";
     const role = spectator ? "spectator" : myColor === "w" ? "white" : "black";
     sock.current = new GameSocket(gameId, role, name, tc, {
-      onState: (s) => {
+      onState: (s, srvRole) => {
+        // adopt the server's authoritative seat; warn if we expected to play but got spectator
+        if (srvRole && roleRef.current !== srvRole) {
+          if (srvRole === "spectator" && sp.get("color")) { toast.current = "Seat not confirmed — spectating"; setTimeout(() => { toast.current = ""; force(); }, 2500); }
+          roleRef.current = srvRole;
+        }
         state.current = s;
         game.current = new ChessGame(s.fen);
         clockBase.current = s.clock;

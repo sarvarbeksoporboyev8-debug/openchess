@@ -1,6 +1,6 @@
 // Session context — current user + auth actions, shared across the app.
 import { createContext, useContext, useEffect, useState, ReactNode } from "react";
-import { api, User } from "./api";
+import { api, User, setToken } from "./api";
 
 interface SessionCtx {
   user: User | null;
@@ -18,7 +18,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   const [loading, setLoading] = useState(true);
 
   const refresh = async () => {
-    try { const { user } = await api.me(); setUser(user); }
+    try { const { user } = await api.me(); if (!user) setToken(null); setUser(user); } // clear a dead token at boot
     catch { setUser(null); }
     finally { setLoading(false); }
   };

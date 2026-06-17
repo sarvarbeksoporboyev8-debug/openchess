@@ -34,14 +34,20 @@ async function main() {
   const pa = await get(`/api/lobby/poll/${sa.seekId}`);
   const gameId = sb.gameId;
 
-  const W = client(`${WS}/api/game/${gameId}/ws?role=white&name=${aName}&tc=3%2B2&rated=1&token=${A.token}`);
-  const Bk = client(`${WS}/api/game/${gameId}/ws?role=black&name=${bName}&tc=3%2B2&rated=1&token=${B.token}`);
+  const W = client(`${WS}/api/game/${gameId}/ws?token=${A.token}`);
+  const Bk = client(`${WS}/api/game/${gameId}/ws?token=${B.token}`);
   await Promise.all([W.ready, Bk.ready]);
+  // colour is server-assigned (coin-flip); white wins scholar's mate
+  const wi = await W.waitFor((m) => m.type === "init");
+  const white = wi.role === "white" ? W : Bk;
+  const black = wi.role === "white" ? Bk : W;
+  const winnerName = wi.role === "white" ? aName : bName;
+  const loserName = wi.role === "white" ? bName : aName;
   await W.waitFor((m) => m.type === "start" || (m.type === "init" && m.status === "active"));
   void pa;
 
   // play scholar's mate — white wins
-  const line = [[W, "e2", "e4"], [Bk, "e7", "e5"], [W, "f1", "c4"], [Bk, "f8", "c5"], [W, "d1", "h5"], [Bk, "g8", "f6"], [W, "h5", "f7"]];
+  const line = [[white, "e2", "e4"], [black, "e7", "e5"], [white, "f1", "c4"], [black, "f8", "c5"], [white, "d1", "h5"], [black, "g8", "f6"], [white, "h5", "f7"]];
   let ply = 0;
   for (const [who, from, to] of line) { who.sendJson({ t: "move", from: alg(from), to: alg(to) }); ply++; await W.waitFor((m) => m.type === "move" && m.sans.length === ply); }
 
@@ -50,18 +56,18 @@ async function main() {
   ok(rating.category === "blitz", "rated under the correct category (3+2 = blitz)");
 
   await sleep(200);
-  const profA = await get(`/api/users/${aName}`);
-  const profB = await get(`/api/users/${bName}`);
-  const aRating = profA.ratings.blitz.rating, aGames = profA.ratings.blitz.games;
-  ok(aGames === 1 && aRating > 1500, `winner rating moved up via room: ${aRating} (${aGames} game)`);
-  ok(profB.ratings.blitz.rating < 1500, `loser rating moved down: ${profB.ratings.blitz.rating}`);
+  const profW = await get(`/api/users/${winnerName}`);
+  const profL = await get(`/api/users/${loserName}`);
+  ok(profW.ratings.blitz.games === 1 && profW.ratings.blitz.rating > 1500, `winner rating moved up via room: ${profW.ratings.blitz.rating}`);
+  ok(profL.ratings.blitz.rating < 1500, `loser rating moved down: ${profL.ratings.blitz.rating}`);
 
   // FORGERY: a client POSTs a fake rated result — must NOT move ratings
+  const beforeForge = (await get(`/api/users/${aName}`)).ratings.blitz;
   const forge = await post("/api/games", { whiteId: A.user.id, blackId: B.user.id, whiteName: aName, blackName: bName, result: "1-0", rated: true, category: "blitz", timeControl: "3+2" }, A.token);
   ok(forge.ratingDelta === null, "POST /api/games returns no ratingDelta (cannot rate)");
   await sleep(150);
-  const profA2 = await get(`/api/users/${aName}`);
-  ok(profA2.ratings.blitz.rating === aRating && profA2.ratings.blitz.games === 1, "forged result did NOT change rating or game count");
+  const afterForge = (await get(`/api/users/${aName}`)).ratings.blitz;
+  ok(afterForge.rating === beforeForge.rating && afterForge.games === beforeForge.games, "forged result did NOT change rating or game count");
 
   W.close(); Bk.close();
   await sleep(150);

@@ -4,7 +4,7 @@
 set -e
 cd "$(dirname "$0")/.."
 fail=0
-for t in security integrity multiplayer durable community studies arena corr broadcasts; do
+for t in security integrity multiplayer durable community studies arena corr corr2 broadcasts; do
   echo "──────── $t ────────"
   node "test/$t.mjs" || fail=1
 done

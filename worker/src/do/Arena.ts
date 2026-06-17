@@ -8,8 +8,9 @@ interface Waiting { uid: number; name: string; seekId: string }
 interface Match { gameId: string; color: "white" | "black"; opp: string }
 
 export class Arena {
-  private waiting: Waiting | null = null;
+  private queue: Waiting[] = [];                      // players waiting to be paired
   private pending: Record<string, Match> = {};
+  private lastOpp: Record<number, number> = {};       // uid -> their immediately-previous opponent
   private hydrated = false;
 
   constructor(private state: DurableObjectState, private env: Env) {}
@@ -20,11 +21,12 @@ export class Arena {
   // lost before the waiting player polls and they hang on "searching" forever
   private async hydrate() {
     if (this.hydrated) return;
-    this.waiting = (await this.state.storage.get<Waiting | null>("waiting")) ?? null;
+    this.queue = (await this.state.storage.get<Waiting[]>("queue")) || [];
     this.pending = (await this.state.storage.get<Record<string, Match>>("pending")) || {};
+    this.lastOpp = (await this.state.storage.get<Record<number, number>>("lastOpp")) || {};
     this.hydrated = true;
   }
-  private persist() { return this.state.storage.put({ waiting: this.waiting, pending: this.pending }); }
+  private persist() { return this.state.storage.put({ queue: this.queue, pending: this.pending, lastOpp: this.lastOpp }); }
 
   async fetch(req: Request): Promise<Response> {
     await this.hydrate();
@@ -34,24 +36,34 @@ export class Arena {
 
     if (b.action === "pair") {
       const { uid, name } = b;
-      if (this.waiting && this.waiting.uid !== uid) {
-        const w = this.waiting;
-        this.waiting = null;
-        const gameId = this.gid();
-        this.pending[w.seekId] = { gameId, color: "white", opp: name };
+      // drop any stale entry for this uid, then prefer an opponent who ISN'T this
+      // player's immediate last opponent (anti-rematch / anti-collusion); only fall
+      // back to a rematch when no other player is waiting (so 2-player events work).
+      this.queue = this.queue.filter((w) => w.uid !== uid);
+      let idx = this.queue.findIndex((w) => this.lastOpp[uid] !== w.uid);
+      if (idx < 0 && this.queue.length > 0) idx = 0;
+      if (idx < 0) {
+        const seekId = this.gid();
+        this.queue.push({ uid, name, seekId });
         await this.persist();
-        // authorise the room DO->DO: white = waiting player, black = seeker, with
-        // the tournament's authoritative tc/rated/tid (client cannot influence them)
-        await this.env.GAME_ROOM.get(this.env.GAME_ROOM.idFromName(gameId)).fetch("https://room/init", {
-          method: "POST",
-          body: JSON.stringify({ action: "init", gameId, whiteId: w.uid, whiteName: w.name, blackId: uid, blackName: name, tc: b.tc || "3+2", rated: b.rated !== false, tid }),
-        });
-        return json({ matched: true, gameId, color: "black", opp: w.name });
+        return json({ matched: false, seekId });
       }
-      const seekId = this.gid();
-      this.waiting = { uid, name, seekId };
+      const w = this.queue[idx];
+      this.queue.splice(idx, 1);
+      this.lastOpp[uid] = w.uid; this.lastOpp[w.uid] = uid;
+      const gameId = this.gid();
+      // fair, unpredictable colour assignment (no always-White-to-the-waiter edge)
+      const seekerWhite = (crypto.getRandomValues(new Uint8Array(1))[0] & 1) === 1;
+      const whiteId = seekerWhite ? uid : w.uid, whiteName = seekerWhite ? name : w.name;
+      const blackId = seekerWhite ? w.uid : uid, blackName = seekerWhite ? w.name : name;
+      this.pending[w.seekId] = { gameId, color: seekerWhite ? "black" : "white", opp: name };
       await this.persist();
-      return json({ matched: false, seekId });
+      // authorise the room DO->DO with the tournament's authoritative tc/rated/tid
+      await this.env.GAME_ROOM.get(this.env.GAME_ROOM.idFromName(gameId)).fetch("https://room/init", {
+        method: "POST",
+        body: JSON.stringify({ action: "init", gameId, whiteId, whiteName, blackId, blackName, tc: b.tc || "3+2", rated: b.rated !== false, tid }),
+      });
+      return json({ matched: true, gameId, color: seekerWhite ? "white" : "black", opp: w.name });
     }
 
     if (b.action === "poll") {
@@ -61,7 +73,7 @@ export class Arena {
     }
 
     if (b.action === "cancel") {
-      if (this.waiting && this.waiting.seekId === b.seekId) this.waiting = null;
+      this.queue = this.queue.filter((w) => w.seekId !== b.seekId);
       delete this.pending[b.seekId];
       await this.persist();
       return json({ ok: true });

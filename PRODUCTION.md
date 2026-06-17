@@ -119,6 +119,50 @@ a prod end-to-end smoke). Shipped:
 
 ---
 
+## Second deep audit + batch 4 — 2026-06-17 (DEPLOYED)
+
+A second, deeper multi-agent audit (47 confirmed; 9 were regressions in batch 2/3)
+focused on the shipped hardening diff, cross-DO concurrency, Glicko math, economic
+abuse, and IDOR/PII. All confirmed findings fixed + deployed (worker `b36fd31a`,
+migrations 0010+0011, 10 test suites + prod smoke green). Highlights:
+
+- **DO lifecycle / cost (HIGH):** cap 500 sockets/room + per-IP rate limit on
+  `/ws`+`/state`; never-paired gameIds 404 instead of minting permanent DO storage;
+  spectator connects no longer write storage; rooms self-clean storage 1h after end;
+  paired-but-no-show games abort after 60s (waiting-phase alarm).
+- **Correspondence completeness (HIGH):** cron timeout/forfeit settlement (a player
+  who stops moving now flags); `/resign` + `/cancel` routes; per-account open-game
+  cap; 600-ply ceiling; cron reaps stale open challenges + long-finished tournaments.
+- **Regressions fixed:** cron RD-inflation was an unbounded per-row loop → now
+  LIMIT-bounded + batched + indexed; `applyOne` no longer silently drops a result
+  (logs CAS exhaustion, dead NULL branch removed); 401 auto-logout no longer fires
+  on a wrong-password login; both-players-disconnect ends as a draw (was crediting
+  the last to leave); seated-player-demoted-to-spectator now honoured client-side
+  (OnlineGame reads the server role, not the URL).
+- **Integrity / anti-farming:** instant (<2-ply) resigns abort UNRATED; Arena
+  anti-rematch (prefer a fresh opponent); coin-flip colour (no always-White-to-waiter);
+  leaderboard requires ≥5 games (no provisional #1); `end()`/persist awaited (rating
+  + arena writes are eviction-safe).
+- **Info/authz/validation:** `is_admin` no longer leaked on the public profile;
+  study-like gated on visibility (IDOR); open-list exposes `mine` not `creator_id`;
+  `POST /api/games` forces the caller's real name on their own side; finite-int
+  coercion everywhere (no NaN→D1 / negative-LIMIT); `Cache-Control: no-store` on API.
+
+### Intentionally NOT changed (rationale, not skips)
+
+- **corr `/move` O(1)-from-fen:** keeps full replay — needed for threefold; bounded
+  now by the 600-ply cap + rate limit.
+- **Rating CAS version column (ABA on same-ms double-write):** timestamp CAS retained;
+  the same-millisecond two-games-per-player race is vanishingly rare and self-logs.
+- **Full collusion/Sybil resistance (two consenting accounts farming rating):**
+  friction is now high (ply-abort, anti-rematch, ≥5-game leaderboard, per-account
+  caps) but complete resistance requires the engine-correlation anti-cheat (F3) — a
+  documented GA-gate, not closeable with a few lines.
+- **avatar CSP img-src / style-src 'unsafe-inline' / GET-poll-consumes:** latent or
+  inherent to the current architecture; documented, no live impact.
+
+---
+
 ## Milestone A — Integrity & safety (must do before any public exposure)
 Goal: no one can cheat ratings, no abuse vectors, locked-down surface.
 

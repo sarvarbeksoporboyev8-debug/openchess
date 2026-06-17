@@ -28,9 +28,10 @@ async function req<T>(path: string, opts: RequestInit = {}): Promise<T> {
   const res = await fetch(BASE + path, { credentials: "include", ...opts, headers });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
-    // an expired/invalid session: drop the stale token so the UI falls back to
-    // signed-out instead of retrying with a dead credential
-    if (res.status === 401 && getToken()) { setToken(null); window.dispatchEvent(new Event("oc:unauthorized")); }
+    // an expired/invalid SESSION: drop the stale token so the UI falls back to
+    // signed-out. Exclude /api/auth/* — a wrong-password 401 there is about the
+    // submitted credentials, not the current session, and must not log the user out.
+    if (res.status === 401 && getToken() && !path.startsWith("/api/auth/")) { setToken(null); window.dispatchEvent(new Event("oc:unauthorized")); }
     throw new Error((data as any).error || `HTTP ${res.status}`);
   }
   return data as T;

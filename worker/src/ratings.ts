@@ -51,13 +51,22 @@ export async function applyRatings(db: D1Database, whiteId: number, blackId: num
 async function applyOne(db: D1Database, userId: number, category: string, opp: Glicko, score: number): Promise<number> {
   for (let attempt = 0; attempt < 6; attempt++) {
     const cur = await readRating(db, userId, category);
+    if (cur.updatedAt == null) {
+      // ratings rows are seeded at registration, so a missing row is an anomaly —
+      // surface it instead of silently dropping the result
+      await logRatingIssue(db, "rating-row-missing", userId, category);
+      return 0;
+    }
     const n = updateGlicko(cur.g, opp, score);
-    const ts = Date.now();
-    const res = cur.updatedAt == null
-      ? await db.prepare("UPDATE ratings SET rating=?, rd=?, vol=?, games=games+1, updated_at=? WHERE user_id=? AND category=? AND updated_at IS NULL").bind(n.rating, n.rd, n.vol, ts, userId, category).run()
-      : await db.prepare("UPDATE ratings SET rating=?, rd=?, vol=?, games=games+1, updated_at=? WHERE user_id=? AND category=? AND updated_at=?").bind(n.rating, n.rd, n.vol, ts, userId, category, cur.updatedAt).run();
+    const res = await db.prepare("UPDATE ratings SET rating=?, rd=?, vol=?, games=games+1, updated_at=? WHERE user_id=? AND category=? AND updated_at=?")
+      .bind(n.rating, n.rd, n.vol, Date.now(), userId, category, cur.updatedAt).run();
     if (res.meta.changes) return Math.round(n.rating - cur.g.rating);
     // a concurrent game moved this row — re-read and recompute from the new base
   }
+  await logRatingIssue(db, "rating-cas-exhausted", userId, category); // never silently drop a rated result
   return 0;
+}
+
+async function logRatingIssue(db: D1Database, kind: string, userId: number, category: string) {
+  try { await db.prepare("INSERT INTO error_log (ts, kind, message) VALUES (?,?,?)").bind(Date.now(), "rating", `${kind} user=${userId} cat=${category}`).run(); } catch {}
 }

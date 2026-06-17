@@ -184,7 +184,7 @@ export default function Correspondence() {
                   <div style={{ fontSize: 13.5, fontWeight: 600 }}>{g.white_name || g.black_name}</div>
                   <div style={{ fontSize: 11.5, color: color.textMute, fontFamily: font.mono }}>{g.days_per_move}d/move · {g.rated ? "Rated" : "Casual"}</div>
                 </div>
-                {user && g.creator_id !== user.id && <button onClick={() => accept(g.id)} style={{ padding: "7px 14px", borderRadius: 9, background: gradient.accent, color: color.accentInk, fontWeight: 700, fontSize: 12.5 }}>Accept</button>}
+                {user && !g.mine && <button onClick={() => accept(g.id)} style={{ padding: "7px 14px", borderRadius: 9, background: gradient.accent, color: color.accentInk, fontWeight: 700, fontSize: 12.5 }}>Accept</button>}
               </div>
             ))}
           </div>

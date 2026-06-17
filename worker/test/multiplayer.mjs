@@ -46,29 +46,34 @@ async function main() {
   const a = await post("/api/lobby/seek", { tc: "3+2", rated: false }, ra.token);
   ok(a.matched === false && a.seekId, "player A seeks -> waiting with seekId");
   const b = await post("/api/lobby/seek", { tc: "3+2", rated: false }, rb.token);
-  ok(b.matched === true && b.gameId && b.color === "black", "player B seeks -> matched as black");
+  ok(b.matched === true && b.gameId && (b.color === "white" || b.color === "black"), "player B seeks -> matched (colour coin-flipped)");
   const apoll = await get(`/api/lobby/poll/${a.seekId}`);
-  ok(apoll.matched === true && apoll.gameId === b.gameId && apoll.color === "white", "player A polls -> matched as white, same gameId");
+  ok(apoll.matched === true && apoll.gameId === b.gameId, "player A polls -> matched, same gameId");
 
   const gameId = b.gameId;
+  const pair = (x, y) => [x, y].sort().join("|");
 
-  // 2. connect both — identity comes from the session token; name is server-set
+  // 2. connect both — identity comes from the session token; colour is server-assigned (coin-flip)
   const W = client(`${WS}/api/game/${gameId}/ws?role=white&tc=3%2B2&token=${ra.token}`);
   const B = client(`${WS}/api/game/${gameId}/ws?role=black&tc=3%2B2&token=${rb.token}`);
   await Promise.all([W.ready, B.ready]);
-  ok(true, "both players connected via WebSocket");
+  const wInit = await W.waitFor((m) => m.type === "init");
+  const bInit = await B.waitFor((m) => m.type === "init");
+  ok((wInit.role === "white" || wInit.role === "black") && bInit.role !== wInit.role, "both players seated with opposite colours");
+  const white = wInit.role === "white" ? W : B;
+  const black = wInit.role === "white" ? B : W;
 
   const started = await W.waitFor((m) => m.type === "start" || (m.type === "init" && m.status === "active"));
-  ok(started.status === "active" && started.white === aName && started.black === bName, "game starts active with both seats filled");
+  ok(started.status === "active" && pair(started.white, started.black) === pair(aName, bName), "game starts active with both seats filled");
 
   // live registry + spectator (spectating needs no account)
   await sleep(150);
   const liveList = await get("/api/watch/live");
-  ok(liveList.games.some((gm) => gm.id === gameId && gm.white === aName && gm.black === bName), "active game appears in /api/watch/live");
+  ok(liveList.games.some((gm) => gm.id === gameId && pair(gm.white, gm.black) === pair(aName, bName)), "active game appears in /api/watch/live");
   const S = client(`${WS}/api/game/${gameId}/ws?role=spectator`);
   await S.ready;
   const sinit = await S.waitFor((m) => m.fen);
-  ok(sinit.white === aName && sinit.black === bName, "anonymous spectator connects and receives game state");
+  ok(pair(sinit.white, sinit.black) === pair(aName, bName), "anonymous spectator connects and receives game state");
 
   // SECURITY: an outsider cannot hijack an occupied seat (even authenticated, even
   // requesting the right colour) and cannot move from a forced-spectator slot
@@ -85,21 +90,21 @@ async function main() {
   X.close();
 
   // 3. black tries to move first -> reject (not your turn)
-  B.sendJson({ t: "move", from: alg("e7"), to: alg("e5") });
-  const r1 = await B.waitFor((m) => m.type === "reject");
+  black.sendJson({ t: "move", from: alg("e7"), to: alg("e5") });
+  const r1 = await black.waitFor((m) => m.type === "reject");
   ok(r1.reason.includes("turn"), "out-of-turn move rejected");
 
   // 4. white illegal move -> reject
-  W.sendJson({ t: "move", from: alg("e2"), to: alg("e5") }); // pawn 3 squares
-  const r2 = await W.waitFor((m) => m.type === "reject");
+  white.sendJson({ t: "move", from: alg("e2"), to: alg("e5") }); // pawn 3 squares
+  const r2 = await white.waitFor((m) => m.type === "reject");
   ok(r2.reason.includes("illegal"), "illegal move rejected");
 
   // 5. play scholar's mate: white wins
   const line = [
-    [W, "e2", "e4"], [B, "e7", "e5"],
-    [W, "f1", "c4"], [B, "f8", "c5"],
-    [W, "d1", "h5"], [B, "g8", "f6"],
-    [W, "h5", "f7"], // #
+    [white, "e2", "e4"], [black, "e7", "e5"],
+    [white, "f1", "c4"], [black, "f8", "c5"],
+    [white, "d1", "h5"], [black, "g8", "f6"],
+    [white, "h5", "f7"], // #
   ];
   let ply = 0;
   for (const [who, from, to] of line) {

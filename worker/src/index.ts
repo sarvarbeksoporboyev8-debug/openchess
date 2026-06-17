@@ -48,14 +48,19 @@ app.use("*", async (c, next) => {
   c.header("Strict-Transport-Security", "max-age=63072000; includeSubDomains; preload");
   c.header("Permissions-Policy", "geolocation=(), microphone=(), camera=()");
   c.header("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'; base-uri 'none'");
+  // per-user/credentialed JSON must not be cached by any shared intermediary;
+  // the avatar route keeps its own long cache-control (per-response header wins).
+  if (!c.req.path.startsWith("/api/avatars/")) c.header("Cache-Control", "no-store");
 });
 
-// per-(bucket, IP) sliding-window rate limit. Returns true if the request is allowed.
+// sliding-window rate limit. Keyed on the ACCOUNT for authenticated calls (so IP
+// rotation can't multiply the limit), falling back to IP for anonymous callers.
 async function rateOk(c: any, bucket: string, limit: number, windowMs: number): Promise<boolean> {
   try {
     if (c.env.RL_OFF === "1") return true; // dev/CI bypass; never set in prod
-    const ip = c.req.header("cf-connecting-ip") || "local";
-    const stub = c.env.RATE_LIMITER.get(c.env.RATE_LIMITER.idFromName(`${bucket}:${ip}`));
+    const uid = c.get("userId");
+    const key = uid != null ? `u${uid}` : (c.req.header("cf-connecting-ip") || "local");
+    const stub = c.env.RATE_LIMITER.get(c.env.RATE_LIMITER.idFromName(`${bucket}:${key}`));
     const res = await stub.fetch("https://rl/", { method: "POST", body: JSON.stringify({ limit, windowMs }) });
     const { allowed } = await res.json();
     return allowed !== false;
@@ -64,6 +69,8 @@ async function rateOk(c: any, bucket: string, limit: number, windowMs: number): 
   }
 }
 const tooMany = (c: any) => c.json({ error: "too many requests — slow down" }, 429);
+// finite-integer coercion: junk/NaN/negative never reaches a D1 bind or a SQL LIMIT
+const clampInt = (v: any, lo: number, hi: number, def: number) => { const n = Math.floor(Number(v)); return Number.isFinite(n) ? Math.max(lo, Math.min(hi, n)) : def; };
 
 // --- session resolution ---
 app.use("*", async (c, next) => {
@@ -79,10 +86,10 @@ app.use("*", async (c, next) => {
 });
 
 async function publicUser(env: Env, id: number) {
-  const u = await env.DB.prepare("SELECT id, username, country, title, avatar_key, created_at, is_admin FROM users WHERE id = ?").bind(id).first<any>();
+  // NOTE: never select is_admin here — this serializer feeds the PUBLIC, unauth
+  // GET /api/users/:username, and leaking the admin roster aids targeted attacks.
+  const u = await env.DB.prepare("SELECT id, username, country, title, avatar_key, created_at FROM users WHERE id = ?").bind(id).first<any>();
   if (!u) return null;
-  u.isAdmin = !!u.is_admin;
-  delete u.is_admin;
   const ratings = await env.DB.prepare("SELECT category, rating, rd, games FROM ratings WHERE user_id = ?").bind(id).all();
   const r: Record<string, { rating: number; rd: number; games: number }> = {};
   for (const row of ratings.results as any[]) r[row.category] = { rating: Math.round(row.rating), rd: Math.round(row.rd), games: row.games };
@@ -172,7 +179,7 @@ app.get("/api/users/:username", async (c) => {
   const u = await c.env.DB.prepare("SELECT id FROM users WHERE username = ? COLLATE NOCASE").bind(c.req.param("username")).first<{ id: number }>();
   if (!u) return c.json({ error: "not found" }, 404);
   const profile = await publicUser(c.env, u.id);
-  const games = await c.env.DB.prepare("SELECT id, white_name, black_name, result, category, time_control, created_at FROM games WHERE white_id = ? OR black_id = ? ORDER BY created_at DESC LIMIT 20").bind(u.id, u.id).all();
+  const games = await c.env.DB.prepare("SELECT id, white_id, black_id, white_name, black_name, result, category, time_control, created_at FROM games WHERE white_id = ? OR black_id = ? ORDER BY created_at DESC LIMIT 20").bind(u.id, u.id).all();
   const followers = await c.env.DB.prepare("SELECT COUNT(*) n FROM follows WHERE followee_id = ?").bind(u.id).first<{ n: number }>();
   const following = await c.env.DB.prepare("SELECT COUNT(*) n FROM follows WHERE follower_id = ?").bind(u.id).first<{ n: number }>();
   const viewer = c.get("userId");
@@ -299,6 +306,11 @@ app.post("/api/studies/:id/like", async (c) => {
   const uid = requireUser(c);
   if (!uid) return c.json({ error: "sign in" }, 401);
   const id = c.req.param("id");
+  // gate on visibility like the GET route — don't let non-owners like (or confirm
+  // the existence of) a private study by enumerating ids
+  const study = await c.env.DB.prepare("SELECT owner_id, visibility FROM studies WHERE id = ?").bind(id).first<any>();
+  if (!study) return c.json({ error: "not found" }, 404);
+  if (study.visibility === "private" && study.owner_id !== uid) return c.json({ error: "private study" }, 403);
   const exists = await c.env.DB.prepare("SELECT 1 FROM study_likes WHERE study_id = ? AND user_id = ?").bind(id, uid).first();
   if (exists) await c.env.DB.prepare("DELETE FROM study_likes WHERE study_id = ? AND user_id = ?").bind(id, uid).run();
   else await c.env.DB.prepare("INSERT OR IGNORE INTO study_likes (study_id, user_id) VALUES (?,?)").bind(id, uid).run();
@@ -323,7 +335,8 @@ app.get("/api/leaderboard", async (c) => {
   const cat = c.req.query("category") || "blitz";
   const limit = Math.min(100, +(c.req.query("limit") || 50));
   const rows = await c.env.DB.prepare(
-    "SELECT u.username, u.country, u.title, r.rating, r.games FROM ratings r JOIN users u ON u.id = r.user_id WHERE r.category = ? AND r.games > 0 ORDER BY r.rating DESC LIMIT ?"
+    // require >=5 games so a single provisional (high-RD) win can't top the board
+    "SELECT u.username, u.country, u.title, r.rating, r.games FROM ratings r JOIN users u ON u.id = r.user_id WHERE r.category = ? AND r.games >= 5 ORDER BY r.rating DESC LIMIT ?"
   ).bind(cat, limit).all();
   return c.json({ category: cat, players: (rows.results as any[]).map((p, i) => ({ rank: i + 1, ...p, rating: Math.round(p.rating) })) });
 });
@@ -344,20 +357,27 @@ app.post("/api/games", async (c) => {
   let { whiteId = null, blackId = null } = b;
   const { whiteName, blackName, result, termination = null, category = null, timeControl = null, pgn = null, fenFinal = null, ply = 0 } = b;
   if (!whiteName || !blackName || !["1-0", "0-1", "1/2-1/2"].includes(result)) return c.json({ error: "whiteName, blackName, valid result required" }, 400);
-  if (whiteId != null && Number(whiteId) !== uid) whiteId = null;
-  if (blackId != null && Number(blackId) !== uid) blackId = null;
+  // normalize each side to exactly the caller's uid or null (can't attach another id)
+  whiteId = whiteId != null && Number(whiteId) === uid ? uid : null;
+  blackId = blackId != null && Number(blackId) === uid ? uid : null;
   const clip = (s: any, n: number) => (s == null ? null : String(s).slice(0, n));
+  // the caller's own side must carry their real username (no impersonating a famous
+  // name on your own id); the OTHER side stays free-form (e.g. "Stockfish")
+  const me = await c.env.DB.prepare("SELECT username FROM users WHERE id = ?").bind(uid).first<{ username: string }>();
+  const wName = whiteId === uid ? me!.username : clip(whiteName, 40);
+  const bName = blackId === uid ? me!.username : clip(blackName, 40);
 
   const res = await c.env.DB.prepare(
     "INSERT INTO games (white_id, black_id, white_name, black_name, result, termination, category, time_control, rated, pgn, fen_final, ply, created_at) VALUES (?,?,?,?,?,?,?,?,0,?,?,?,?)"
-  ).bind(whiteId, blackId, clip(whiteName, 40), clip(blackName, 40), result, clip(termination, 40), clip(category, 20), clip(timeControl, 20), clip(pgn, 20000), clip(fenFinal, 120), Math.max(0, Math.min(2000, Number(ply) || 0)), now()).run();
+  ).bind(whiteId, blackId, wName, bName, result, clip(termination, 40), clip(category, 20), clip(timeControl, 20), clip(pgn, 20000), clip(fenFinal, 120), clampInt(ply, 0, 2000, 0), now()).run();
 
   return c.json({ id: res.meta.last_row_id, ratingDelta: null }, 201);
 });
 
 // --- puzzles ---
 app.get("/api/puzzles/next", async (c) => {
-  const target = +(c.req.query("rating") || 1200);
+  if (!(await rateOk(c, "puzzlenext", 120, 600000))) return tooMany(c);
+  const target = clampInt(c.req.query("rating"), 400, 3500, 1200);
   // nearest by rating, light randomization among the closest few
   const rows = await c.env.DB.prepare("SELECT id, fen, moves, rating, themes FROM puzzles ORDER BY ABS(rating - ?) ASC LIMIT 8").bind(target).all();
   const list = rows.results as any[];
@@ -572,6 +592,7 @@ app.get("/api/tournaments/:id", async (c) => {
 app.post("/api/tournaments/:id/join", async (c) => {
   const uid = requireUser(c);
   if (!uid) return c.json({ error: "sign in to join" }, 401);
+  if (!(await rateOk(c, "tjoin", 30, 600000))) return tooMany(c);
   const id = c.req.param("id");
   const t = await c.env.DB.prepare("SELECT id, starts_at, duration_min FROM tournaments WHERE id = ?").bind(id).first<any>();
   if (!t) return c.json({ error: "not found" }, 404);
@@ -613,19 +634,25 @@ app.post("/api/correspondence/new", async (c) => {
   const uid = requireUser(c);
   if (!uid) return c.json({ error: "sign in" }, 401);
   if (!(await rateOk(c, "corr", 20, 600000))) return tooMany(c);
+  // cap concurrent open challenges per account so the table can't be flooded
+  const open = await c.env.DB.prepare("SELECT COUNT(*) AS n FROM corr_games WHERE creator_id = ? AND status = 'open'").bind(uid).first<{ n: number }>();
+  if ((open?.n || 0) >= 10) return c.json({ error: "too many open challenges — accept or cancel one first" }, 429);
   const { daysPerMove = 3, rated = false, color = "random" } = await c.req.json().catch(() => ({}));
   const u = await c.env.DB.prepare("SELECT username FROM users WHERE id = ?").bind(uid).first<{ username: string }>();
   const asWhite = color === "white" ? true : color === "black" ? false : Math.random() < 0.5;
   const ts = now();
   const res = await c.env.DB.prepare(
     "INSERT INTO corr_games (white_id, white_name, black_id, black_name, creator_id, fen, moves, turn, status, days_per_move, rated, last_move_at, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)"
-  ).bind(asWhite ? uid : null, asWhite ? u!.username : null, asWhite ? null : uid, asWhite ? null : u!.username, uid, new ChessGame().fen(), "[]", "w", "open", Math.max(1, Math.min(14, +daysPerMove)), rated ? 1 : 0, ts, ts).run();
+  ).bind(asWhite ? uid : null, asWhite ? u!.username : null, asWhite ? null : uid, asWhite ? null : u!.username, uid, new ChessGame().fen(), "[]", "w", "open", clampInt(daysPerMove, 1, 14, 3), rated ? 1 : 0, ts, ts).run();
   return c.json({ id: res.meta.last_row_id }, 201);
 });
 
 app.get("/api/correspondence/open", async (c) => {
+  const uid = requireUser(c);
   const rows = await c.env.DB.prepare("SELECT id, white_name, black_name, creator_id, days_per_move, rated, created_at FROM corr_games WHERE status = 'open' ORDER BY created_at DESC LIMIT 40").all();
-  return c.json({ games: rows.results });
+  // expose a server-computed `mine` flag instead of the creator's internal id
+  const games = (rows.results as any[]).map(({ creator_id, ...g }) => ({ ...g, mine: creator_id === uid }));
+  return c.json({ games });
 });
 
 app.post("/api/correspondence/:id/accept", async (c) => {
@@ -684,6 +711,8 @@ app.post("/api/correspondence/:id/move", async (c) => {
   let status = "active", result: string | null = null, termination: string | null = null;
   if (game.isCheckmate()) { status = "finished"; result = myColor === "w" ? "1-0" : "0-1"; termination = "checkmate"; }
   else if (game.isStalemate() || game.isInsufficient() || game.isThreefold() || game.isFiftyMove()) { status = "finished"; result = "1/2-1/2"; termination = "draw"; }
+  // hard ply ceiling bounds the per-move O(n) replay cost (no real game reaches it)
+  else if (moves.length >= 600) { status = "finished"; result = "1/2-1/2"; termination = "maxmoves"; }
 
   await c.env.DB.prepare("UPDATE corr_games SET fen = ?, moves = ?, turn = ?, status = ?, result = ?, termination = ?, last_move_at = ? WHERE id = ?")
     .bind(game.fen(), JSON.stringify(moves), game.turn, status, result, termination, now(), g.id).run();
@@ -696,8 +725,36 @@ app.post("/api/correspondence/:id/move", async (c) => {
   return c.json({ ok: true, san: rec.san, fen: game.fen(), status, result, ratingDelta });
 });
 
+// concede an active correspondence game (records the loss + settles rating)
+app.post("/api/correspondence/:id/resign", async (c) => {
+  const uid = requireUser(c);
+  if (!uid) return c.json({ error: "sign in" }, 401);
+  if (!(await rateOk(c, "corr", 20, 600000))) return tooMany(c);
+  const g = await c.env.DB.prepare("SELECT * FROM corr_games WHERE id = ?").bind(c.req.param("id")).first<any>();
+  if (!g) return c.json({ error: "not found" }, 404);
+  if (g.status !== "active") return c.json({ error: "game not active" }, 400);
+  const myColor = g.white_id === uid ? "w" : g.black_id === uid ? "b" : null;
+  if (!myColor) return c.json({ error: "not your game" }, 403);
+  const result = myColor === "w" ? "0-1" : "1-0";
+  const r = await c.env.DB.prepare("UPDATE corr_games SET status='finished', result=?, termination='resign', last_move_at=? WHERE id=? AND status='active'").bind(result, now(), g.id).run();
+  if (!r.meta.changes) return c.json({ error: "game not active" }, 409);
+  let ratingDelta = null;
+  if (g.rated && g.white_id && g.black_id) { try { ratingDelta = await applyRatings(c.env.DB, g.white_id, g.black_id, "classical", result); } catch {} }
+  return c.json({ ok: true, result, ratingDelta });
+});
+
+// withdraw an open challenge you created (before anyone accepts)
+app.post("/api/correspondence/:id/cancel", async (c) => {
+  const uid = requireUser(c);
+  if (!uid) return c.json({ error: "sign in" }, 401);
+  const r = await c.env.DB.prepare("DELETE FROM corr_games WHERE id = ? AND status = 'open' AND creator_id = ?").bind(c.req.param("id"), uid).run();
+  if (!r.meta.changes) return c.json({ error: "cannot cancel (already accepted or not yours)" }, 409);
+  return c.json({ ok: true });
+});
+
 // --- live game socket (GameRoom DO) ---
 app.get("/api/game/:id/ws", async (c) => {
+  if (!(await rateOk(c, "gamews", 60, 60000))) return tooMany(c); // bound connection churn / DO-spawn spray
   const url = new URL(c.req.url);
   // verify the session token (passed as a query param — browser WebSocket can't set headers)
   // and hand the GameRoom a TRUSTED uid the client cannot forge.
@@ -714,7 +771,8 @@ app.get("/api/game/:id/ws", async (c) => {
   const stub = c.env.GAME_ROOM.get(c.env.GAME_ROOM.idFromName(c.req.param("id")));
   return stub.fetch(new Request(url.toString(), c.req.raw));
 });
-app.get("/api/game/:id/state", (c) => {
+app.get("/api/game/:id/state", async (c) => {
+  if (!(await rateOk(c, "gamestate", 120, 60000))) return tooMany(c);
   const stub = c.env.GAME_ROOM.get(c.env.GAME_ROOM.idFromName(c.req.param("id")));
   return stub.fetch(new Request(`https://room/api/game/${c.req.param("id")}/state`));
 });
@@ -763,16 +821,38 @@ async function handleScheduled(_controller: ScheduledController, env: Env, _ctx:
   await env.DB.prepare("DELETE FROM error_log WHERE ts < ?").bind(t - 30 * DAY).run();        // 30-day error-log retention
   await env.DB.prepare("DELETE FROM games_live WHERE started_at < ?").bind(t - 6 * 3600000).run(); // live rows orphaned by DO eviction
   await env.DB.prepare("DELETE FROM sessions WHERE expires_at < ?").bind(t).run();             // expired session rows
+  await env.DB.prepare("DELETE FROM corr_games WHERE status = 'open' AND created_at < ?").bind(t - 14 * DAY).run(); // stale open challenges
+  await env.DB.prepare("DELETE FROM tournaments WHERE starts_at + duration_min * 60000 < ?").bind(t - 30 * DAY).run(); // long-finished tournaments (players cascade)
+
+  // Correspondence timeout/forfeit: a player who stops moving past their per-move
+  // window flags — the side to move loses. (Bounded per run; the rest settle next tick.)
+  const overdue = await env.DB.prepare(
+    "SELECT id, white_id, black_id, turn, rated FROM corr_games WHERE status = 'active' AND last_move_at + days_per_move * 86400000 < ? LIMIT 200"
+  ).bind(t).all();
+  for (const g of (overdue.results as any[])) {
+    const result = g.turn === "w" ? "0-1" : "1-0"; // side on move ran out of time
+    const r = await env.DB.prepare("UPDATE corr_games SET status='finished', result=?, termination='timeout', last_move_at=? WHERE id=? AND status='active'").bind(result, t, g.id).run();
+    if (r.meta.changes && g.rated && g.white_id && g.black_id) {
+      try { await applyRatings(env.DB, g.white_id, g.black_id, "classical", result); } catch {}
+    }
+  }
+
   // Glicko-2 RD inflation for players idle >= 1 rating period (1 day): a returning
   // player should be treated as uncertain again (prevents low-RD sandbagging/lock-in).
-  const stale = await env.DB.prepare("SELECT user_id, category, rating, rd, vol, updated_at FROM ratings WHERE games > 0 AND rd < 350 AND updated_at < ?").bind(t - DAY).all();
+  // Bounded (LIMIT) + batched so a large idle population can't exhaust the cron's
+  // subrequest budget; the unprocessed tail (oldest first) settles on later ticks.
+  const stale = await env.DB.prepare(
+    "SELECT user_id, category, rating, rd, vol, updated_at FROM ratings WHERE games > 0 AND rd < 350 AND updated_at < ? ORDER BY updated_at ASC LIMIT 500"
+  ).bind(t - DAY).all();
+  const updates = [];
   for (const r of (stale.results as any[])) {
     const periods = Math.floor((t - r.updated_at) / DAY);
     const inflated = inflateRD({ rating: r.rating, rd: r.rd, vol: r.vol }, periods);
     if (inflated.rd <= r.rd) continue;
     // guard on updated_at so a game finishing concurrently isn't clobbered
-    await env.DB.prepare("UPDATE ratings SET rd = ?, updated_at = ? WHERE user_id = ? AND category = ? AND updated_at = ?").bind(inflated.rd, t, r.user_id, r.category, r.updated_at).run();
+    updates.push(env.DB.prepare("UPDATE ratings SET rd = ?, updated_at = ? WHERE user_id = ? AND category = ? AND updated_at = ?").bind(inflated.rd, t, r.user_id, r.category, r.updated_at));
   }
+  for (let i = 0; i < updates.length; i += 50) await env.DB.batch(updates.slice(i, i + 50));
 }
 
 export { GameRoom } from "./do/GameRoom";

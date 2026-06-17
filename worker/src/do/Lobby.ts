@@ -45,20 +45,26 @@ export class Lobby {
       // don't pair a player with themselves — match on account id when known,
       // falling back to display name for the anonymous case
       const samePlayer = w && (w.userId != null && userId != null ? w.userId === userId : w.name === name);
-      if (w && !samePlayer) {
+      // re-seeking the same bucket (two tabs / stale poll): return the existing seek
+      // instead of minting a new one and orphaning the first tab on "searching"
+      if (w && samePlayer) return json({ matched: false, seekId: w.seekId });
+      if (w) {
         // pair them
         delete this.waiting[key];
         const gameId = this.gid();
-        // the waiting player (white) picks up its match by polling its seekId
-        this.pending[w.seekId] = { gameId, color: "white", opp: name, tc, rated };
+        // fair colour assignment (no always-White-to-the-waiter edge)
+        const seekerWhite = (crypto.getRandomValues(new Uint8Array(1))[0] & 1) === 1;
+        const whiteId = seekerWhite ? userId : w.userId, whiteName = seekerWhite ? name : w.name;
+        const blackId = seekerWhite ? w.userId : userId, blackName = seekerWhite ? w.name : name;
+        // the waiting player picks up its match by polling its seekId
+        this.pending[w.seekId] = { gameId, color: seekerWhite ? "black" : "white", opp: name, tc, rated };
         await this.persist();
-        // authorise the room DO->DO so it never trusts client params: white = the
-        // waiting player, black = the seeker
+        // authorise the room DO->DO so it never trusts client params
         await this.env.GAME_ROOM.get(this.env.GAME_ROOM.idFromName(gameId)).fetch("https://room/init", {
           method: "POST",
-          body: JSON.stringify({ action: "init", gameId, whiteId: w.userId, whiteName: w.name, blackId: userId, blackName: name, tc, rated, tid: null }),
+          body: JSON.stringify({ action: "init", gameId, whiteId, whiteName, blackId, blackName, tc, rated, tid: null }),
         });
-        return json({ matched: true, gameId, color: "black", opp: w.name, tc, rated });
+        return json({ matched: true, gameId, color: seekerWhite ? "white" : "black", opp: w.name, tc, rated });
       }
       const seekId = this.gid();
       this.waiting[key] = { name, userId, seekId };

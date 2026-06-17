@@ -37,17 +37,22 @@ async function main() {
   const pa = await J(`/api/tournaments/${tid}/pair`, { method: "POST" }, A.token);
   ok(pa.body.matched === false && pa.body.seekId, "A pairs → waiting");
   const pb = await J(`/api/tournaments/${tid}/pair`, { method: "POST" }, B.token);
-  ok(pb.body.matched === true && pb.body.gameId && pb.body.color === "black", "B pairs → matched (black)");
+  ok(pb.body.matched === true && pb.body.gameId, "B pairs → matched");
   const poll = await J(`/api/tournaments/${tid}/pair/${pa.body.seekId}`);
-  ok(poll.body.matched === true && poll.body.gameId === pb.body.gameId, "A polls → same game, white");
+  ok(poll.body.matched === true && poll.body.gameId === pb.body.gameId, "A polls → same game");
   const gameId = pb.body.gameId;
 
-  // play the arena game (white = A wins)
-  const W = client(`${WS}/api/game/${gameId}/ws?role=white&name=${aN}&tc=3%2B2&rated=1&tid=${tid}&token=${A.token}`);
-  const Bk = client(`${WS}/api/game/${gameId}/ws?role=black&name=${bN}&tc=3%2B2&rated=1&tid=${tid}&token=${B.token}`);
+  // play the arena game; colour is server-assigned (coin-flip), white wins scholar's mate
+  const W = client(`${WS}/api/game/${gameId}/ws?token=${A.token}`);
+  const Bk = client(`${WS}/api/game/${gameId}/ws?token=${B.token}`);
   await Promise.all([W.ready, Bk.ready]);
+  const wi = await W.waitFor((m) => m.type === "init");
+  const white = wi.role === "white" ? W : Bk;
+  const black = wi.role === "white" ? Bk : W;
+  const winnerName = wi.role === "white" ? aN : bN;
+  const loserName = wi.role === "white" ? bN : aN;
   await W.waitFor((m) => m.type === "start" || (m.type === "init" && m.status === "active"));
-  const line = [[W, "e2", "e4"], [Bk, "e7", "e5"], [W, "f1", "c4"], [Bk, "f8", "c5"], [W, "d1", "h5"], [Bk, "g8", "f6"], [W, "h5", "f7"]];
+  const line = [[white, "e2", "e4"], [black, "e7", "e5"], [white, "f1", "c4"], [black, "f8", "c5"], [white, "d1", "h5"], [black, "g8", "f6"], [white, "h5", "f7"]];
   let ply = 0;
   for (const [who, from, to] of line) { who.sendJson({ t: "move", from: alg(from), to: alg(to) }); ply++; await W.waitFor((m) => m.type === "move" && m.sans.length === ply); }
   await W.waitFor((m) => m.type === "end");
@@ -57,10 +62,10 @@ async function main() {
   await sleep(400);
   const final = await J(`/api/tournaments/${tid}`);
   const rows = final.body.standings;
-  const a = rows.find((r) => r.name === aN), b = rows.find((r) => r.name === bN);
-  ok(a && a.score === 2 && a.games === 1, `winner scored 2 arena points (got ${a?.score})`);
-  ok(b && b.score === 0 && b.games === 1, `loser scored 0 (got ${b?.score})`);
-  ok(rows[0].name === aN, "winner tops the standings");
+  const win = rows.find((r) => r.name === winnerName), los = rows.find((r) => r.name === loserName);
+  ok(win && win.score === 2 && win.games === 1, `winner scored 2 arena points (got ${win?.score})`);
+  ok(los && los.score === 0 && los.games === 1, `loser scored 0 (got ${los?.score})`);
+  ok(rows[0].name === winnerName, "winner tops the standings");
 
   console.log(failures === 0 ? "\nALL PASSED" : `\n${failures} FAILED`);
   process.exit(failures === 0 ? 0 : 1);

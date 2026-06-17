@@ -31,29 +31,34 @@ async function main() {
   const sb = await post("/api/lobby/seek", { tc: "3+2", rated: false }, rb.token);
   const gameId = sb.gameId;
   ok(!!gameId, "paired via lobby, got gameId");
-  const W = client(`${WS}/api/game/${gameId}/ws?role=white&token=${ra.token}`);
-  const B = client(`${WS}/api/game/${gameId}/ws?role=black&token=${rb.token}`);
-  await Promise.all([W.ready, B.ready]);
-  await W.waitFor((m) => m.type === "start" || (m.type === "init" && m.status === "active"));
+  const cA = client(`${WS}/api/game/${gameId}/ws?token=${ra.token}`);
+  const cB = client(`${WS}/api/game/${gameId}/ws?token=${rb.token}`);
+  await Promise.all([cA.ready, cB.ready]);
+  const aInit = await cA.waitFor((m) => m.type === "init");
+  // colour is server-assigned (coin-flip); drive the test by actual seats
+  const whiteTok = aInit.role === "white" ? ra.token : rb.token;
+  const white = aInit.role === "white" ? cA : cB;
+  const black = aInit.role === "white" ? cB : cA;
+  await white.waitFor((m) => m.type === "start" || (m.type === "init" && m.status === "active"));
   ok(true, "game started");
 
   // play 2 moves
-  W.sendJson({ t: "move", from: alg("e2"), to: alg("e4") });
-  await W.waitFor((m) => m.type === "move" && m.sans.length === 1);
-  B.sendJson({ t: "move", from: alg("e7"), to: alg("e5") });
-  await W.waitFor((m) => m.type === "move" && m.sans.length === 2);
+  white.sendJson({ t: "move", from: alg("e2"), to: alg("e4") });
+  await white.waitFor((m) => m.type === "move" && m.sans.length === 1);
+  black.sendJson({ t: "move", from: alg("e7"), to: alg("e5") });
+  await white.waitFor((m) => m.type === "move" && m.sans.length === 2);
   ok(true, "two moves played (e4 e5)");
 
   // white drops — black should see a disconnect signal (drives abandonment)
-  W.close();
-  const pres = await B.waitFor((m) => m.type === "presence" && m.disconnected === "w", 5000);
+  white.close();
+  const pres = await black.waitFor((m) => m.type === "presence" && m.disconnected === "w", 5000);
   ok(pres.disconnected === "w", "opponent disconnect detected (abandonment timer armed)");
 
   // white reconnects with a fresh socket + the SAME session → resumes by uid
-  const W2 = client(`${WS}/api/game/${gameId}/ws?role=white&tc=3%2B2&token=${ra.token}`);
+  const W2 = client(`${WS}/api/game/${gameId}/ws?token=${whiteTok}`);
   await W2.ready;
   const resumed = await W2.waitFor((m) => Array.isArray(m.sans));
-  ok(resumed.status === "active" && resumed.white === aName && resumed.black === bName, "reconnected into the same active game");
+  ok(resumed.status === "active" && [resumed.white, resumed.black].sort().join("|") === [aName, bName].sort().join("|"), "reconnected into the same active game");
   ok(resumed.sans.length === 2 && resumed.sans[0] === "e4" && resumed.sans[1] === "e5", "full move history preserved across reconnect");
 
   // and can keep playing — it's white's move
@@ -61,7 +66,7 @@ async function main() {
   const mv = await W2.waitFor((m) => m.type === "move" && m.sans.length === 3);
   ok(mv.sans[2] === "Nf3", "resumed player can continue (Nf3 accepted)");
 
-  W2.close(); B.close();
+  W2.close(); black.close();
   await sleep(150);
   console.log(failures === 0 ? "\nALL PASSED" : `\n${failures} FAILED`);
   process.exit(failures === 0 ? 0 : 1);

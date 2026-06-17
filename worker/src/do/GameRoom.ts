@@ -31,11 +31,17 @@ interface State {
   lastMove: { from: number; to: number } | null;
   drawOffer: Color | null;
   abandon: { color: Color; deadline: number } | null;
+  waitDeadline: number | null; // both-seats-connected deadline while status==='waiting'
+  cleanupAt: number | null;    // when to free DO storage after the game is over
   tid: number | null; // tournament id (arena game) — results report to the Arena DO
 }
 
+const MAX_SOCKETS = 500;       // cap concurrent sockets per room (spectator-flood / cost guard)
+const WAIT_MS = 60000;         // a paired game must have both players connect within this window
+const CLEANUP_MS = 3600000;    // free DO storage 1h after a game ends / a waiting room aborts
+
 function freshState(): State {
-  return { gameId: "", white: null, black: null, whiteId: null, blackId: null, tc: "5+3", rated: false, base: 300000, inc: 3000, moveLog: [], clock: { w: 300000, b: 300000 }, active: "w", lastTs: 0, status: "waiting", result: null, lastMove: null, drawOffer: null, abandon: null, tid: null };
+  return { gameId: "", white: null, black: null, whiteId: null, blackId: null, tc: "5+3", rated: false, base: 300000, inc: 3000, moveLog: [], clock: { w: 300000, b: 300000 }, active: "w", lastTs: 0, status: "waiting", result: null, lastMove: null, drawOffer: null, abandon: null, waitDeadline: null, cleanupAt: null, tid: null };
 }
 function parseTc(tc: string): { base: number; inc: number } {
   const m = /^(\d+)\+(\d+)$/.exec(tc || "5+3");
@@ -78,6 +84,12 @@ export class GameRoom {
         this.st.white = b.whiteName ?? null;
         this.st.black = b.blackName ?? null;
         if (b.tc) this.st.tc = String(b.tc).replace(/ /g, "+");
+        // derive base/inc/clock from the bound tc now so the pre-start /state and
+        // the first player's `init` snapshot show the real clock (e.g. 3:00 for a
+        // 3+2 game) instead of the freshState 5:00 default during the waiting
+        // window. startGame() re-derives and resets these when play begins.
+        const { base, inc } = parseTc(this.st.tc);
+        this.st.base = base; this.st.inc = inc; this.st.clock = { w: base, b: base };
         this.st.rated = !!b.rated;
         this.st.tid = b.tid != null ? Number(b.tid) || null : null;
         await this.save();
@@ -88,33 +100,39 @@ export class GameRoom {
     if (url.pathname.endsWith("/state")) return new Response(JSON.stringify(this.snapshot()), { headers: { "content-type": "application/json" } });
     if (req.headers.get("Upgrade") !== "websocket") return new Response("expected websocket", { status: 426 });
 
-    const role = url.searchParams.get("role") || "spectator";
     const uidStr = url.searchParams.get("uid");
     const uid = uidStr ? Number(uidStr) || null : null; // trusted: worker set it from the session
+
+    // A room with no bound seats was never paired by the matchmaker — refuse to
+    // instantiate persistent state for a stray/guessed gameId (storage-DoS guard).
+    if (this.st.whiteId == null && this.st.blackId == null) return new Response("not found", { status: 404 });
+
+    // Seats are pre-bound to specific uids by the matchmaker (see /init); a socket
+    // is seated only if its verified uid matches that colour, else it spectates.
+    const assigned: "white" | "black" | "spectator" =
+      uid != null && this.st.whiteId === uid ? "white" : uid != null && this.st.blackId === uid ? "black" : "spectator";
+
+    // cap concurrent sockets (spectator-flood / DO-duration cost guard); the two
+    // seated players are always admitted.
+    if (assigned === "spectator" && this.state.getWebSockets().length >= MAX_SOCKETS) return new Response("room full", { status: 503 });
 
     const pair = new WebSocketPair();
     const client = pair[0], server = pair[1];
     this.state.acceptWebSocket(server);
-
-    // Seats are pre-bound to specific uids by the matchmaker (see /init). A socket
-    // is seated only if its verified uid matches the authorized player for that
-    // colour; everyone else (incl. guests / strangers who learn the gameId)
-    // spectates. The display name comes from the pairing record, never the client.
-    let assigned: "white" | "black" | "spectator" = "spectator";
-    if (uid != null) {
-      if (this.st.whiteId === uid) assigned = "white";
-      else if (this.st.blackId === uid) assigned = "black";
-    }
     const myName = assigned === "white" ? this.st.white : assigned === "black" ? this.st.black : "Spectator";
     server.serializeAttachment({ role: assigned, name: myName });
 
-    // a reconnect of the abandoning side cancels the abandonment timer
+    // Only persist state when something actually changed — a spectator connecting
+    // must NOT trigger a storage write.
+    let dirty = false;
     const myColor: Color | null = assigned === "white" ? "w" : assigned === "black" ? "b" : null;
-    if (myColor && this.st.abandon && this.st.abandon.color === myColor) { this.st.abandon = null; this.armAlarm(); }
+    if (myColor && this.st.abandon && this.st.abandon.color === myColor) { this.st.abandon = null; dirty = true; }
 
-    await this.save();
-    // start only once BOTH seats are held by a connected socket
-    if (this.st.status === "waiting" && this.connected("w") && this.connected("b")) this.startGame();
+    if (this.st.status === "waiting") {
+      if (this.connected("w") && this.connected("b")) this.startGame(); // saves + arms inside
+      else if (this.st.waitDeadline == null) { this.st.waitDeadline = Date.now() + WAIT_MS; dirty = true; }
+    }
+    if (dirty) { await this.save(); this.armAlarm(); }
 
     server.send(JSON.stringify({ type: "init", role: assigned, ...this.snapshot() }));
     this.broadcastPresence();
@@ -131,6 +149,7 @@ export class GameRoom {
     this.st.lastTs = Date.now();
     this.st.status = "active";
     this.st.result = null;
+    this.st.waitDeadline = null;
     this.save();
     this.armAlarm();
     this.broadcast({ type: "start", ...this.snapshot() });
@@ -147,20 +166,32 @@ export class GameRoom {
     const deadlines: number[] = [];
     if (this.st.status === "active") deadlines.push(this.st.lastTs + this.st.clock[this.st.active]);
     if (this.st.abandon) deadlines.push(this.st.abandon.deadline);
+    if (this.st.status === "waiting" && this.st.waitDeadline != null) deadlines.push(this.st.waitDeadline);
+    if (this.st.cleanupAt != null) deadlines.push(this.st.cleanupAt);
     if (deadlines.length) this.state.storage.setAlarm(Math.min(...deadlines));
     else this.state.storage.deleteAlarm();
   }
 
   async alarm() {
-    // abandonment first
+    // free storage once a finished/aborted room passes its cleanup deadline
+    if (this.st.status === "over" && this.st.cleanupAt != null && Date.now() >= this.st.cleanupAt) {
+      await this.state.storage.deleteAll();
+      return;
+    }
+    // a paired game where someone never showed up: abort (no rating/standings change)
+    if (this.st.status === "waiting" && this.st.waitDeadline != null && Date.now() >= this.st.waitDeadline) {
+      if (!(this.connected("w") && this.connected("b"))) { await this.end(null, "aborted"); return; }
+      this.st.waitDeadline = null; await this.save();
+    }
+    // abandonment
     if (this.st.abandon && Date.now() >= this.st.abandon.deadline) {
       const color = this.st.abandon.color;
-      if (!this.connected(color)) { this.end(color === "w" ? "b" : "w", "abandon"); return; }
+      if (!this.connected(color)) { await this.end(color === "w" ? "b" : "w", "abandon"); return; }
       this.st.abandon = null; await this.save();
     }
     if (this.st.status === "active") {
       const eff = this.effectiveClock();
-      if (eff[this.st.active] <= 0) { this.end(this.st.active === "w" ? "b" : "w", "time"); return; }
+      if (eff[this.st.active] <= 0) { await this.end(this.st.active === "w" ? "b" : "w", "time"); return; }
     }
     this.armAlarm();
   }
@@ -207,12 +238,12 @@ export class GameRoom {
       this.st.drawOffer = null;
       await this.save();
       this.broadcast({ type: "move", san: rec.san, ...this.snapshot() });
-      if (!this.checkEnd()) this.armAlarm();
+      if (!(await this.checkEnd())) this.armAlarm();
       return;
     }
-    if (msg.t === "resign") { this.end(myColor === "w" ? "b" : "w", "resign"); return; }
+    if (msg.t === "resign") { await this.end(myColor === "w" ? "b" : "w", "resign"); return; }
     if (msg.t === "draw") {
-      if (this.st.drawOffer && this.st.drawOffer !== myColor) { this.end(null, "agreement"); return; }
+      if (this.st.drawOffer && this.st.drawOffer !== myColor) { await this.end(null, "agreement"); return; }
       this.st.drawOffer = myColor; await this.save();
       this.broadcast({ type: "draw-offer", by: myColor });
     }
@@ -222,6 +253,10 @@ export class GameRoom {
     const role = this.roleOf(ws);
     const myColor: Color | null = role === "white" ? "w" : role === "black" ? "b" : null;
     if (myColor && this.st.status === "active" && !this.connected(myColor, ws)) {
+      const other: Color = myColor === "w" ? "b" : "w";
+      // both seats gone → settle as a draw, rather than overwriting the single
+      // abandon slot (which would wrongly hand a win to whoever left last)
+      if (!this.connected(other, ws)) { await this.end(null, "abandon"); return; }
       this.st.abandon = { color: myColor, deadline: Date.now() + GRACE_MS };
       await this.save();
       this.armAlarm();
@@ -232,27 +267,34 @@ export class GameRoom {
   }
   async webSocketError() {}
 
-  private checkEnd(): boolean {
+  private async checkEnd(): Promise<boolean> {
     const g = this.game;
-    if (g.isCheckmate()) { this.end(g.turn === "w" ? "b" : "w", "checkmate"); return true; }
-    if (g.isStalemate()) { this.end(null, "stalemate"); return true; }
-    if (g.isInsufficient()) { this.end(null, "material"); return true; }
-    if (g.isThreefold()) { this.end(null, "threefold"); return true; }
-    if (g.isFiftyMove()) { this.end(null, "fifty"); return true; }
+    if (g.isCheckmate()) { await this.end(g.turn === "w" ? "b" : "w", "checkmate"); return true; }
+    if (g.isStalemate()) { await this.end(null, "stalemate"); return true; }
+    if (g.isInsufficient()) { await this.end(null, "material"); return true; }
+    if (g.isThreefold()) { await this.end(null, "threefold"); return true; }
+    if (g.isFiftyMove()) { await this.end(null, "fifty"); return true; }
     return false;
   }
 
-  private end(winner: Color | null, reason: string) {
+  private async end(winner: Color | null, reason: string) {
     if (this.st.status === "over") return;
+    // a decisive result with essentially no play (instant resign / no-show) is
+    // recorded as an unrated ABORT — no rating, no tournament score. This is the
+    // friction that stops seconds-per-point collusion farming.
+    const aborted = reason === "aborted" || (winner != null && this.st.moveLog.length < 2);
     if (this.st.status === "active") this.st.clock = this.effectiveClock();
     this.st.status = "over";
-    this.st.result = { winner, reason };
+    this.st.result = aborted ? { winner: null, reason: "aborted" } : { winner, reason };
     this.st.abandon = null;
-    this.state.storage.deleteAlarm();
-    this.save();
+    this.st.waitDeadline = null;
+    this.st.cleanupAt = Date.now() + CLEANUP_MS; // free DO storage after a grace window
+    await this.save();
+    this.armAlarm(); // (re)schedules the cleanup alarm
     this.broadcast({ type: "end", ...this.snapshot() });
     if (this.st.gameId) this.env.DB.prepare("DELETE FROM games_live WHERE id = ?").bind(this.st.gameId).run().catch(() => {});
-    this.persist();
+    // awaited so the DO stays alive until games/ratings/arena writes settle (eviction-safe)
+    if (!aborted) await this.persist();
   }
 
   private async persist() {

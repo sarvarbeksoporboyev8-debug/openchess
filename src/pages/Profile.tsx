@@ -84,7 +84,8 @@ export default function Profile() {
             <div style={{ padding: "26px 16px", textAlign: "center", color: color.textFaint, fontSize: 13.5 }}>No games yet.</div>
           ) : (
             data.recentGames.map((g) => {
-              const isWhite = g.white_name === data.username;
+              // key on the stored player id (not the spoofable display name)
+              const isWhite = g.white_id != null ? g.white_id === data.id : g.white_name === data.username;
               const won = (isWhite && g.result === "1-0") || (!isWhite && g.result === "0-1");
               const draw = g.result === "1/2-1/2";
               const opp = isWhite ? g.black_name : g.white_name;
