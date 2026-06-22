@@ -14,6 +14,9 @@ export default function AuthModal({ onClose }: { onClose: () => void }) {
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
+    // validate up front so the user gets an instant, friendly message (and the raw
+    // server identifier "usernameOrEmail…" never surfaces)
+    if (!username.trim() || !password || (mode === "register" && !email.trim())) { setError("Please fill in all fields."); return; }
     setBusy(true);
     setError("");
     try {
@@ -21,7 +24,10 @@ export default function AuthModal({ onClose }: { onClose: () => void }) {
       else await register(username, email, password);
       onClose();
     } catch (err: any) {
-      setError(err.message || "Something went wrong");
+      let m = err?.message || "Something went wrong";
+      if (/required|usernameoremail/i.test(m)) m = "Please fill in all fields.";
+      else if (/invalid credentials/i.test(m)) m = "Incorrect username/email or password.";
+      setError(m);
     } finally {
       setBusy(false);
     }
@@ -43,7 +49,7 @@ export default function AuthModal({ onClose }: { onClose: () => void }) {
           <input value={password} onChange={(e) => setPassword(e.target.value)} placeholder="Password" type="password" style={field} />
           {error && <div style={{ fontSize: 13, color: "#e0726a", margin: "2px 0 10px" }}>{error}</div>}
           <button type="submit" disabled={busy} style={{ width: "100%", height: 46, borderRadius: 12, background: gradient.accent, color: color.accentInk, fontWeight: 800, fontSize: 15, opacity: busy ? 0.6 : 1 }}>
-            {busy ? "…" : mode === "login" ? "Sign in" : "Create account"}
+            {busy ? (mode === "login" ? "Signing in…" : "Creating account…") : mode === "login" ? "Sign in" : "Create account"}
           </button>
         </form>
 

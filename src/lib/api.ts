@@ -51,6 +51,7 @@ export const api = {
   logout: async () => { const r = await req<{ ok: true }>("/api/auth/logout", { method: "POST" }); setToken(null); return r; },
   profile: (username: string) => req<User & { recentGames: any[]; followers: number; following: number; isFollowing: boolean }>(`/api/users/${encodeURIComponent(username)}`),
   leaderboard: (category = "blitz", limit = 50) => req<{ category: string; players: any[] }>(`/api/leaderboard?category=${category}&limit=${limit}`),
+  stats: () => req<{ members: number; gamesInPlay: number }>("/api/stats"),
   nextPuzzle: (rating = 1200) => req<{ puzzle: { id: string; fen: string; moves: string; rating: number; themes: string[] } }>(`/api/puzzles/next?rating=${rating}`),
   attemptPuzzle: (id: string, solved: boolean, ms?: number) =>
     req<{ ok: true }>(`/api/puzzles/${encodeURIComponent(id)}/attempt`, { method: "POST", body: JSON.stringify({ solved, ms }) }),

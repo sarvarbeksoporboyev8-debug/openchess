@@ -91,6 +91,8 @@ export default function Game() {
     const now = performance.now();
     const dt = now - lastTs.current;
     lastTs.current = now;
+    // the clock doesn't start until the first move is played (no ticking at move 0)
+    if (moveLog.current.length === 0) { refresh(); return; }
     const c = g.turn;
     clock.current[c] = Math.max(0, clock.current[c] - dt);
     if (clock.current[c] === 0) { end({ winner: c === "w" ? "b" : "w", reason: "time" }); return; }
@@ -200,8 +202,8 @@ export default function Game() {
     over.current = true;
     started.current = false;
     const human = r.winner === null ? "draw" : r.winner === humanColor.current ? "win" : "loss";
-    const d = human === "win" ? 6 + ((Math.random() * 4) | 0) : human === "loss" ? -(6 + ((Math.random() * 4) | 0)) : Math.random() < 0.5 ? 1 : -1;
-    result.current = { ...r, human, delta: d };
+    // vs-computer is always casual — it never affects rating (no fabricated delta)
+    result.current = { ...r, human, delta: 0 };
     if (r.reason === "resignation" && r.winner === botColor.current) chat.current.push({ from: "them", text: "gg" });
     else if (human === "loss") chat.current.push({ from: "them", text: "gg wp" });
     else if (human === "win") chat.current.push({ from: "them", text: "gg, well played" });
@@ -372,7 +374,8 @@ export default function Game() {
   const diff = g.materialDiff();
   const player = (c: Side) => {
     const isHuman = c === humanColor.current;
-    return { name: isHuman ? "alex_knight" : botName.current, rating: isHuman ? 1834 : botRating.current, isHuman, captured: g.capturedBy(c).map((t) => GLYPH[t]), avatarGlyph: isHuman ? "A" : "♟", side: (isHuman ? "you" : "them") as "you" | "them" };
+    const myRating = userRef.current?.ratings?.blitz ? Math.round(userRef.current.ratings.blitz.rating) : "";
+    return { name: isHuman ? (userRef.current?.username || "You") : botName.current, rating: isHuman ? myRating : botRating.current, isHuman, captured: g.capturedBy(c).map((t) => GLYPH[t]), avatarGlyph: isHuman ? (userRef.current?.username?.[0]?.toUpperCase() || "·") : "♟", side: (isHuman ? "you" : "them") as "you" | "them" };
   };
   const matFor = (c: Side) => { const adv = c === "w" ? diff : -diff; return adv > 0 ? "+" + adv : ""; };
   void humanIsWhite;
@@ -392,7 +395,6 @@ export default function Game() {
     else if (r.human === "loss") { resultTitle = "You lost"; resultBadge = "✕"; badgeBg = "rgba(200,90,80,.16)"; badgeColor = "#d98b80"; if (r.reason === "resignation") resultReason = "You resigned"; }
     else { resultTitle = "Draw"; resultBadge = "½"; badgeBg = "rgba(150,150,160,.16)"; badgeColor = "#b6b6c0"; }
   }
-  const delta = r ? r.delta : 0;
 
   const cardStyle = (active: boolean): CSSProperties => ({ display: "flex", alignItems: "center", gap: 12, padding: "8px 12px", borderRadius: 12, background: active ? "rgba(183,148,246,.07)" : color.surface, border: `1px solid ${active ? "rgba(183,148,246,.32)" : color.border}`, transition: "border-color .15s,background .15s" });
   const avatar = (side: "you" | "them"): CSSProperties => ({ width: 40, height: 40, borderRadius: 10, flexShrink: 0, display: "flex", alignItems: "center", justifyContent: "center", fontSize: side === "you" ? 16 : 20, fontWeight: 700, background: side === "you" ? "linear-gradient(135deg,#3a3a46,#26262e)" : "linear-gradient(135deg,#2e2e38,#222229)", color: side === "you" ? "#cdb8f5" : "#7c8c5e", border: `1px solid ${color.border}` });
@@ -463,12 +465,7 @@ export default function Game() {
                   <div style={{ width: 52, height: 52, borderRadius: 14, margin: "0 auto", display: "flex", alignItems: "center", justifyContent: "center", fontSize: 26, fontWeight: 700, background: badgeBg, color: badgeColor }}>{resultBadge}</div>
                   <div style={{ fontSize: 24, fontWeight: 800, letterSpacing: "-.02em", marginTop: 14 }}>{resultTitle}</div>
                   <div style={{ fontSize: 14, color: color.textDim, marginTop: 3 }}>{resultReason}</div>
-                  <div style={{ display: "flex", alignItems: "center", justifyContent: "center", gap: 10, margin: "18px 0 4px", fontFamily: font.mono }}>
-                    <span style={{ fontSize: 15, color: color.textMute }}>1834</span>
-                    <span style={{ color: "#55555e" }}>→</span>
-                    <span style={{ fontSize: 17, fontWeight: 600, color: color.text }}>{1834 + delta}</span>
-                    <span style={{ fontSize: 14, fontWeight: 700, color: delta > 0 ? "#a3c168" : delta < 0 ? "#d98b80" : color.textDim }}>{(delta > 0 ? "+" : "") + delta}</span>
-                  </div>
+                  <div style={{ margin: "16px 0 4px", fontSize: 13, color: color.textMute }}>Casual game · rating unaffected</div>
                   <div style={{ display: "flex", flexDirection: "column", gap: 8, marginTop: 18 }}>
                     <button className="ocbtn" onClick={rematch} style={{ height: 44, borderRadius: 11, background: "linear-gradient(140deg,#bda1f7,#9a73ef)", color: color.accentInk, fontWeight: 700, fontSize: 15 }}>Rematch</button>
                     <div style={{ display: "flex", gap: 8 }}>
@@ -485,7 +482,7 @@ export default function Game() {
                 <div onClick={(e) => e.stopPropagation()} style={{ background: "#1d1d25", border: `1px solid ${color.borderStrong}`, borderRadius: 18, padding: 24, width: 300, maxWidth: "100%", textAlign: "center", animation: "ocpop .16s ease", boxShadow: "0 24px 70px rgba(0,0,0,.6)" }}>
                   <div style={{ width: 50, height: 50, borderRadius: 14, margin: "0 auto", display: "flex", alignItems: "center", justifyContent: "center", fontSize: 24, background: "rgba(200,90,80,.16)", color: "#d98b80" }}>⚑</div>
                   <div style={{ fontSize: 19, fontWeight: 800, letterSpacing: "-.01em", marginTop: 13 }}>Resign this game?</div>
-                  <div style={{ fontSize: 13.5, color: color.textDim, marginTop: 4 }}>You'll forfeit the game and lose rating points.</div>
+                  <div style={{ fontSize: 13.5, color: color.textDim, marginTop: 4 }}>You'll forfeit the game. This is a casual game — your rating is unaffected.</div>
                   <div style={{ display: "flex", gap: 8, marginTop: 18 }}>
                     <button className="ocghost" onClick={cancelResign} style={{ flex: 1, height: 42, borderRadius: 11, background: color.raised2, border: `1px solid ${color.border}`, color: "#d7d7dd", fontWeight: 600, fontSize: 14 }}>Keep playing</button>
                     <button className="ocbtn" onClick={doResign} style={{ flex: 1, height: 42, borderRadius: 11, background: "linear-gradient(140deg,#d98b80,#c8675c)", color: "#231012", fontWeight: 700, fontSize: 14 }}>Resign</button>

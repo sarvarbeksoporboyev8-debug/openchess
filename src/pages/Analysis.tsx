@@ -406,11 +406,11 @@ export default function AnalysisPage() {
                 {arrow && (
                   <svg viewBox="0 0 8 8" style={{ position: "absolute", inset: 0, width: "100%", height: "100%", pointerEvents: "none", zIndex: 8 }}>
                     <defs>
-                      <marker id="ahead" markerWidth="3.4" markerHeight="3.4" refX="1.6" refY="1.7" orient="auto">
-                        <path d="M0,0 L3.2,1.7 L0,3.4 z" fill="rgba(132,189,116,.92)" />
+                      <marker id="ahead" markerWidth="2.6" markerHeight="2.6" refX="1.3" refY="1.3" orient="auto">
+                        <path d="M0,0 L2.6,1.3 L0,2.6 z" fill="rgba(132,189,116,.92)" />
                       </marker>
                     </defs>
-                    <line x1={arrow.x1} y1={arrow.y1} x2={arrow.x2} y2={arrow.y2} stroke="rgba(132,189,116,.92)" strokeWidth="0.34" strokeLinecap="round" markerEnd="url(#ahead)" />
+                    <line x1={arrow.x1} y1={arrow.y1} x2={arrow.x2} y2={arrow.y2} stroke="rgba(132,189,116,.92)" strokeWidth="0.2" strokeLinecap="round" markerEnd="url(#ahead)" />
                   </svg>
                 )}
                 {promo.current && (

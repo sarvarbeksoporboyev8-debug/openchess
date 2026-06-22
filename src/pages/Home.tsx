@@ -19,24 +19,7 @@ const TILES: [string, string][] = [
   ["15+10", "Rapid"], ["30+0", "Classical"], ["Custom", "Custom"],
 ];
 
-const SEEKS: [string, number, string, string, string, string][] = [
-  ["woodpusher_22", 1487, "1400–1600", "5+3", "Blitz", "GB"],
-  ["caro_kann_kid", 1832, "± 100", "10+0", "Rapid", "DE"],
-  ["gambit_grace", 2014, "1900–2150", "3+2", "Blitz", "US"],
-  ["the_fish_eater", 1675, "Open", "15+10", "Rapid", "CA"],
-  ["en_passant_ed", 1290, "1100–1400", "5+0", "Blitz", "FR"],
-  ["rook_n_roll", 2188, "± 200", "1+0", "Bullet", "BR"],
-  ["silent_bishop", 1934, "Open", "30+0", "Classical", "NL"],
-  ["miss_scholar", 1556, "1450–1650", "3+0", "Blitz", "IN"],
-  ["zwischenzug_z", 2076, "± 150", "2+1", "Bullet", "PL"],
-];
-
 const LB_TABS = ["Bullet", "Blitz", "Rapid"];
-const LB_DATA: [string, number, string][][] = [
-  [["shadowmate", 2978, "NO"], ["quick_knight", 2944, "US"], ["zugzwang_zoe", 2910, "DE"], ["pawnstormer", 2888, "IN"], ["flagfall_99", 2871, "RU"], ["bongcloud_fan", 2855, "BR"]],
-  [["deep_pawn", 2840, "US"], ["endgame_emma", 2812, "FR"], ["pin_to_win", 2799, "AR"], ["rookie_no_more", 2785, "GB"], ["the_lucena", 2770, "ES"], ["prophylaxis", 2762, "NL"]],
-  [["slow_n_steady", 2755, "SE"], ["positional_pat", 2740, "CA"], ["iqp_lover", 2728, "PL"], ["berlin_wall", 2715, "GB"], ["maroczy_bind", 2702, "HU"], ["fortress_b", 2695, "IT"]],
-];
 
 const TV_LINE = ["e4", "e5", "Nf3", "Nc6", "Bc4", "Bc5", "c3", "Nf6", "d4", "exd4", "cxd4", "Bb4+", "Nc3", "Nxe4", "O-O", "Bxc3", "d5", "Bf6", "Re1", "Ne7", "Rxe4", "d6", "Bg5", "Bxg5", "Nxg5", "O-O", "Nxh7", "Kxh7", "Qh5+", "Kg8", "Rh4"];
 
@@ -73,6 +56,9 @@ export default function Home() {
 
   const [lbTab, setLbTab] = useState(1);
   const [lbReal, setLbReal] = useState<Record<number, { u: string; r: number; c: string }[]>>({});
+  const [stats, setStats] = useState<{ members: number; gamesInPlay: number } | null>(null);
+  const [live, setLive] = useState<{ id: string; white: string; black: string; tc: string }[]>([]);
+  const [topT, setTopT] = useState<any | null>(null);
   const [overlay, setOverlay] = useState<Overlay>(null);
   const [searchTC, setSearchTC] = useState("");
   const [searchSecs, setSearchSecs] = useState(0);
@@ -92,8 +78,17 @@ export default function Home() {
   useEffect(() => {
     framesRef.current = buildTvFrames();
     refresh();
+    // real homepage data — no fabricated counters/lists
+    const loadHome = () => {
+      api.stats().then(setStats).catch(() => {});
+      api.watchLive().then((r) => setLive(r.games)).catch(() => {});
+      api.tournaments().then((r) => setTopT((r.tournaments || []).find((t: any) => t.status !== "finished") || null)).catch(() => {});
+    };
+    loadHome();
+    const poll = setInterval(loadHome, 15000);
     const tv = setInterval(() => setTvIndex((i) => (i + 1) % (framesRef.current.length || 1)), 1300);
     return () => {
+      clearInterval(poll);
       clearInterval(tv);
       if (searchTimer.current) clearInterval(searchTimer.current);
       if (pollTimer.current) clearInterval(pollTimer.current);
@@ -149,15 +144,16 @@ export default function Home() {
     setTimeout(() => setCopied(false), 1500);
   };
 
-  // real leaderboard per tab (Bullet/Blitz/Rapid); falls back to sample when empty
+  // real leaderboard per tab (Bullet/Blitz/Rapid) — real data only; an empty board
+  // shows an honest empty state (no fake users whose profile links would 404)
   useEffect(() => {
     if (lbReal[lbTab]) return;
     const cats = ["bullet", "blitz", "rapid"];
     api.leaderboard(cats[lbTab], 6)
-      .then(({ players }) => { if (players.length) setLbReal((m) => ({ ...m, [lbTab]: players.map((p: any) => ({ u: p.username, r: Math.round(p.rating), c: p.country || "··" })) })); })
+      .then(({ players }) => setLbReal((m) => ({ ...m, [lbTab]: players.map((p: any) => ({ u: p.username, r: Math.round(p.rating), c: p.country || "··" })) })))
       .catch(() => {});
   }, [lbTab, lbReal]);
-  const lbRows = lbReal[lbTab] ?? LB_DATA[lbTab].map(([u, r, c]) => ({ u, r, c }));
+  const lbRows = lbReal[lbTab] || [];
 
   const frame = framesRef.current[tvIndex];
   const segBtn = (active: boolean): CSSProperties => ({ flex: 1, padding: "9px 0", borderRadius: 9, fontSize: 13, fontWeight: 600, color: active ? color.accentInk : color.textDim, background: active ? color.accent : color.inset, border: `1px solid ${color.border}` });
@@ -173,8 +169,8 @@ export default function Home() {
         {/* LEFT RAIL */}
         <aside style={{ flex: "1 1 230px", minWidth: 222, maxWidth: 300, display: "flex", flexDirection: "column", gap: 16 }}>
           <div style={{ display: "flex", flexDirection: "column", gap: 3 }}>
-            <span style={{ fontSize: 24, fontWeight: 800, fontFamily: font.mono, letterSpacing: "-.02em" }}>53,418</span>
-            <div style={{ fontSize: 13, color: color.textMute }}>players online · <span style={{ color: color.green, fontWeight: 600 }}>18,902</span> games in play</div>
+            <span style={{ fontSize: 24, fontWeight: 800, fontFamily: font.mono, letterSpacing: "-.02em" }}>{stats ? stats.members.toLocaleString() : "—"}</span>
+            <div style={{ fontSize: 13, color: color.textMute }}>members · <span style={{ color: color.green, fontWeight: 600 }}>{stats ? stats.gamesInPlay.toLocaleString() : "—"}</span> games in play</div>
           </div>
 
           <div style={card}>
@@ -187,6 +183,7 @@ export default function Home() {
               </div>
             </div>
             <div style={{ padding: "6px 7px 9px" }}>
+              {lbRows.length === 0 && <div style={{ padding: "14px 9px", fontSize: 12.5, color: color.textMute }}>No ranked players yet — play 5+ rated games to appear here.</div>}
               {lbRows.map((p, i) => (
                 <a key={p.u + i} href={`/user/${p.u}`} onClick={(e) => { e.preventDefault(); navigate(`/user/${p.u}`); }} className="oclb" style={{ display: "flex", alignItems: "center", gap: 9, padding: "7px 9px", borderRadius: 8 }}>
                   <span style={{ fontSize: 11, color: "#5e5e68", fontFamily: font.mono, width: 14 }}>{i + 1}</span>
@@ -198,13 +195,15 @@ export default function Home() {
             </div>
           </div>
 
-          <a href="/tournaments" onClick={(e) => { e.preventDefault(); navigate("/tournaments"); }} className="octile" style={{ display: "block", background: "linear-gradient(135deg,#241c33,#1c1c23)", border: "1px solid rgba(183,148,246,.2)", borderRadius: 14, padding: "15px 16px" }}>
-            <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 6 }}>
-              <span style={{ display: "flex", alignItems: "center", gap: 5, fontSize: 10.5, fontWeight: 700, color: color.live, letterSpacing: ".04em" }}><span style={{ width: 6, height: 6, borderRadius: "50%", background: color.live }} />LIVE</span>
-              <span style={{ fontSize: 13, fontWeight: 700 }}>Tournaments</span>
-            </div>
-            <div style={{ fontSize: 12.5, color: color.textDim, lineHeight: 1.4 }}>Hourly Blitz Arena · 287 playing</div>
-          </a>
+          {topT && (
+            <a href="/tournaments" onClick={(e) => { e.preventDefault(); navigate("/tournaments"); }} className="octile" style={{ display: "block", background: "linear-gradient(135deg,#241c33,#1c1c23)", border: "1px solid rgba(183,148,246,.2)", borderRadius: 14, padding: "15px 16px" }}>
+              <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 6 }}>
+                <span style={{ display: "flex", alignItems: "center", gap: 5, fontSize: 10.5, fontWeight: 700, color: topT.status === "active" ? color.live : color.gold, letterSpacing: ".04em" }}><span style={{ width: 6, height: 6, borderRadius: "50%", background: topT.status === "active" ? color.live : color.gold }} />{topT.status === "active" ? "LIVE" : "SOON"}</span>
+                <span style={{ fontSize: 13, fontWeight: 700 }}>Tournaments</span>
+              </div>
+              <div style={{ fontSize: 12.5, color: color.textDim, lineHeight: 1.4 }}>{topT.name} · {topT.tc}</div>
+            </a>
+          )}
         </aside>
 
         {/* CENTER */}
@@ -232,23 +231,18 @@ export default function Home() {
 
           <div style={card}>
             <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", padding: "13px 16px", borderBottom: `1px solid ${color.borderSoft}` }}>
-              <div style={{ fontSize: 14.5, fontWeight: 700, whiteSpace: "nowrap" }}>Open seeks</div>
-              <div style={{ fontSize: 12, color: color.green, display: "flex", alignItems: "center", gap: 6 }}><span style={{ width: 7, height: 7, borderRadius: "50%", background: color.green, display: "inline-block" }} />{SEEKS.length} waiting</div>
+              <div style={{ fontSize: 14.5, fontWeight: 700, whiteSpace: "nowrap" }}>Live games</div>
+              <div style={{ fontSize: 12, color: color.green, display: "flex", alignItems: "center", gap: 6 }}><span style={{ width: 7, height: 7, borderRadius: "50%", background: color.green, display: "inline-block" }} />{live.length} in play</div>
             </div>
-            <div style={{ display: "grid", gridTemplateColumns: "1.5fr 1fr .9fr .9fr", padding: "9px 16px", fontSize: 11, fontWeight: 600, color: color.textFaint, letterSpacing: ".04em", textTransform: "uppercase", borderBottom: "1px solid rgba(255,255,255,.04)" }}>
-              <span>Player</span><span>Rating range</span><span>Time</span><span>Mode</span>
+            <div style={{ display: "grid", gridTemplateColumns: "2fr .7fr", padding: "9px 16px", fontSize: 11, fontWeight: 600, color: color.textFaint, letterSpacing: ".04em", textTransform: "uppercase", borderBottom: "1px solid rgba(255,255,255,.04)" }}>
+              <span>Players</span><span>Time</span>
             </div>
             <div style={{ maxHeight: 296, overflowY: "auto" }}>
-              {SEEKS.map(([u, r, range, t, m, c]) => (
-                <a key={u} href="/game" onClick={(e) => { e.preventDefault(); navigate("/game"); }} className="ocrow" style={{ display: "grid", gridTemplateColumns: "1.5fr 1fr .9fr .9fr", alignItems: "center", padding: "11px 16px", borderBottom: "1px solid rgba(255,255,255,.03)" }}>
-                  <span style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0 }}>
-                    <span style={{ fontSize: 9, fontWeight: 700, color: color.textDim, background: "#262630", borderRadius: 4, padding: "2px 5px", fontFamily: font.mono }}>{c}</span>
-                    <span style={{ fontSize: 13.5, fontWeight: 500, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{u}</span>
-                    <span style={{ fontSize: 12.5, color: color.textMute, fontFamily: font.mono }}>{r}</span>
-                  </span>
-                  <span style={{ fontSize: 12.5, color: "#a6a6ae", fontFamily: font.mono }}>{range}</span>
-                  <span style={{ fontSize: 13, fontWeight: 600, fontFamily: font.mono, color: "#e0def0" }}>{t}</span>
-                  <span style={{ fontSize: 11, fontWeight: 700, color: tcColor[m], background: "rgba(255,255,255,.04)", border: `1px solid ${color.border}`, borderRadius: 6, padding: "3px 8px", justifySelf: "start" }}>{m}</span>
+              {live.length === 0 && <div style={{ padding: "16px", fontSize: 12.5, color: color.textMute }}>No live games right now. <a href="/game" onClick={(e) => { e.preventDefault(); navigate("/game"); }} style={{ color: color.accent }}>Start one →</a></div>}
+              {live.map((gm) => (
+                <a key={gm.id} href={`/play/${gm.id}`} onClick={(e) => { e.preventDefault(); navigate(`/play/${gm.id}`); }} className="ocrow" style={{ display: "grid", gridTemplateColumns: "2fr .7fr", alignItems: "center", padding: "11px 16px", borderBottom: "1px solid rgba(255,255,255,.03)" }}>
+                  <span style={{ fontSize: 13.5, fontWeight: 500, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{gm.white} <span style={{ color: color.textMute }}>vs</span> {gm.black}</span>
+                  <span style={{ fontSize: 13, fontWeight: 600, fontFamily: font.mono, color: "#e0def0" }}>{gm.tc}</span>
                 </a>
               ))}
             </div>

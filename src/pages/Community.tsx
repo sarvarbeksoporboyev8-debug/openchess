@@ -199,8 +199,8 @@ function Profile({ chartVar, setChartVar, resultFilter, setResultFilter, followi
           </div>
         </div>
         <div style={{ display: "flex", gap: 9 }}>
-          <button onClick={() => setFollowing(!following)} className="ocghost" style={{ height: 42, padding: "0 20px", borderRadius: 11, fontWeight: 700, fontSize: 13.5, display: "flex", alignItems: "center", background: following ? "#26262f" : "linear-gradient(140deg,#bda1f7,#9a73ef)", color: following ? "#c3c3cb" : "#1a1024", border: following ? "1px solid rgba(255,255,255,.08)" : "none" }}>{following ? "✓ Following" : "Follow"}</button>
-          <a href="#" className="ocghost" style={{ height: 42, padding: "0 16px", borderRadius: 11, background: "#1c1c23", border: "1px solid rgba(255,255,255,.08)", fontWeight: 600, fontSize: 13.5, display: "flex", alignItems: "center", color: "#c3c3cb" }}>Challenge</a>
+          {/* this tab is the signed-in user's own profile — you can't follow/challenge yourself */}
+          <button onClick={() => navigate("/settings")} className="ocghost" style={{ height: 42, padding: "0 20px", borderRadius: 11, fontWeight: 700, fontSize: 13.5, display: "flex", alignItems: "center", background: "#26262f", color: "#c3c3cb", border: "1px solid rgba(255,255,255,.08)" }}>Edit profile</button>
         </div>
       </div>
 

@@ -110,6 +110,13 @@ async function publicUser(env: Env, id: number) {
 // --- health ---
 app.get("/api/health", (c) => c.json({ ok: true, ts: now() }));
 
+// --- site stats (real, for the homepage — no fabricated counters) ---
+app.get("/api/stats", async (c) => {
+  const members = await c.env.DB.prepare("SELECT COUNT(*) AS n FROM users").first<{ n: number }>();
+  const live = await c.env.DB.prepare("SELECT COUNT(*) AS n FROM games_live WHERE started_at > ?").bind(now() - 6 * 3600000).first<{ n: number }>();
+  return c.json({ members: members?.n || 0, gamesInPlay: live?.n || 0 });
+});
+
 // --- auth ---
 app.post("/api/auth/register", async (c) => {
   if (!(await rateOk(c, "register", 10, 600000))) return tooMany(c); // 10 / 10min / IP
