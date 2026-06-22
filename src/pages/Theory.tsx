@@ -285,7 +285,7 @@ export default function Theory() {
               <div style={{ display: "flex", flexWrap: "wrap", gap: 18 }}>
                 <div style={{ flex: "1 1 320px", background: "#1c1c23", border: "1px solid rgba(255,255,255,.06)", borderRadius: 16, padding: 20, display: "flex", flexDirection: "column", alignItems: "center" }}>
                   <div style={{ fontSize: 13, fontWeight: 700, color: "#cfcfd6", alignSelf: "flex-start", marginBottom: 6 }}>Your strengths</div>
-                  <svg viewBox="0 0 200 180" style={{ width: "100%", maxWidth: 300, height: "auto" }}>
+                  <svg viewBox="0 0 200 180" style={{ width: "100%", maxWidth: 300, height: "auto", overflow: "visible" }}>
                     {radarRings.map((r, i) => <polygon key={i} points={r.points} fill="none" stroke="rgba(255,255,255,.07)" strokeWidth="1" />)}
                     {radarAxes.map((a, i) => <line key={i} x1="100" y1="90" x2={a.x} y2={a.y} stroke="rgba(255,255,255,.06)" strokeWidth="1" />)}
                     <polygon points={radarPoly} fill="rgba(183,148,246,.22)" stroke="#bda1f7" strokeWidth="1.6" />
