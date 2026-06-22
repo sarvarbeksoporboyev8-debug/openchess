@@ -16,6 +16,9 @@ const GLYPH: Record<string, string> = { K: "♚", Q: "♛", R: "♜", B: "♝", 
 const ANN_COLORS: Record<string, string> = { "??": "#e0726a", "?": "#e0976a", "?!": "#d8c46a", "!": "#86bd74", "!!": "#5ec2a8" };
 
 const OPENINGS: [string, string, string[]][] = [
+  ["B00", "King's Pawn Opening", ["e4"]],
+  ["A04", "Réti Opening", ["Nf3"]],
+  ["A10", "English Opening", ["c4"]],
   ["A45", "Trompowsky Attack", ["d4", "Nf6", "Bg5"]],
   ["A40", "Queen's Pawn Game", ["d4"]],
   ["D00", "London System", ["d4", "d5", "Bf4"]],
@@ -365,11 +368,13 @@ export default function AnalysisPage() {
       return { inacc, mist, blun };
     };
     const w = tally("w"), b = tally("b");
+    // only score a colour that actually moved — don't report "Black 99%" when Black never played
+    const moves = (col: "w" | "b") => game.current.history.filter((h) => (h.color === "w") === (col === "w")).length;
     const accOf = (t: { inacc: number; mist: number; blun: number }) => Math.max(40, Math.round(99 - (t.inacc * 2 + t.mist * 5 + t.blun * 11)));
-    accuracyCards = [
-      { label: "White accuracy", value: accOf(w) + "%", color: "#f1efe8", sub: w.blun + " blunders" },
-      { label: "Black accuracy", value: accOf(b) + "%", color: color.accent, sub: b.blun + " blunders" },
-    ];
+    const card1 = (label: string, t: typeof w, col: "w" | "b", c: string) => moves(col) === 0
+      ? { label, value: "—", color: c, sub: "no moves yet" }
+      : { label, value: accOf(t) + "%", color: c, sub: t.blun + (t.blun === 1 ? " blunder" : " blunders") };
+    accuracyCards = [card1("White accuracy", w, "w", "#f1efe8"), card1("Black accuracy", b, "b", color.accent)];
   }
 
   const ctl: CSSProperties = { flex: 1, height: 38, borderRadius: 9, background: color.raised, border: `1px solid ${color.border}`, color: color.textDim, fontSize: 16, display: "flex", alignItems: "center", justifyContent: "center", transition: "all .12s" };
@@ -383,7 +388,7 @@ export default function AnalysisPage() {
         <section style={{ flex: "1 1 440px", minWidth: 300, maxWidth: "min(720px, calc(100vh - 130px))", display: "flex", flexDirection: "column", gap: 10 }}>
           <div style={{ display: "flex", gap: 10, alignItems: "stretch" }}>
             {/* eval bar */}
-            <div style={{ width: 18, borderRadius: 5, overflow: "hidden", background: "#33333b", position: "relative", flexShrink: 0, boxShadow: "inset 0 0 0 1px rgba(0,0,0,.3)" }}>
+            <div style={{ width: 24, borderRadius: 5, overflow: "hidden", background: "#33333b", position: "relative", flexShrink: 0, boxShadow: "inset 0 0 0 1px rgba(0,0,0,.3)" }}>
               {engineOn.current && <div style={{ position: "absolute", left: 0, right: 0, background: "#f1efe8", transition: "height .25s", height: `${fillPct}%`, [whiteBottom ? "bottom" : "top"]: 0 }} />}
               <div style={{ position: "absolute", left: 0, right: 0, top: "50%", height: 1, background: "rgba(0,0,0,.35)" }} />
             </div>
@@ -538,7 +543,7 @@ export default function AnalysisPage() {
                 <button onClick={copyFen} style={{ fontSize: 11.5, color: color.accent, fontWeight: 600 }}>Copy</button>
               </div>
               <div style={{ display: "flex", gap: 6 }}>
-                <input ref={fenField} spellCheck={false} style={{ flex: 1, minWidth: 0, background: color.inset, border: `1px solid ${color.border}`, borderRadius: 8, padding: "8px 10px", fontSize: 11.5, color: "#cfcfd6", outline: "none", fontFamily: font.mono }} />
+                <input ref={fenField} key={g.fen()} defaultValue={g.fen()} spellCheck={false} style={{ flex: 1, minWidth: 0, background: color.inset, border: `1px solid ${color.border}`, borderRadius: 8, padding: "8px 10px", fontSize: 11.5, color: "#cfcfd6", outline: "none", fontFamily: font.mono }} />
                 <button className="ocghost" onClick={loadFen} style={{ padding: "0 13px", borderRadius: 8, background: color.raised2, border: `1px solid ${color.border}`, fontSize: 12.5, fontWeight: 600, color: "#d7d7dd" }}>Load</button>
               </div>
             </div>
