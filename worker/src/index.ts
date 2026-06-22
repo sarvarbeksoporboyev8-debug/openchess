@@ -222,6 +222,12 @@ app.get("/api/forum/threads", async (c) => {
   return c.json({ threads: rows.results });
 });
 
+// real per-category thread counts (for the forum category list)
+app.get("/api/forum/categories", async (c) => {
+  const rows = await c.env.DB.prepare("SELECT category, COUNT(*) AS n FROM forum_threads GROUP BY category").all();
+  return c.json({ categories: rows.results });
+});
+
 app.post("/api/forum/threads", async (c) => {
   const uid = requireUser(c);
   if (!uid) return c.json({ error: "sign in to post" }, 401);

@@ -60,6 +60,7 @@ export const api = {
   watchLive: () => req<{ games: { id: string; white: string; black: string; tc: string; started_at: number }[] }>("/api/watch/live"),
   // community: forum + follows
   forumThreads: (category?: string) => req<{ threads: any[] }>(`/api/forum/threads${category ? `?category=${encodeURIComponent(category)}` : ""}`),
+  forumCategories: () => req<{ categories: { category: string; n: number }[] }>("/api/forum/categories"),
   createThread: (category: string, title: string, body: string) => req<{ id: number }>("/api/forum/threads", { method: "POST", body: JSON.stringify({ category, title, body }) }),
   forumThread: (id: number | string) => req<{ thread: any; posts: any[] }>(`/api/forum/threads/${id}`),
   replyThread: (id: number | string, body: string) => req<{ ok: true }>(`/api/forum/threads/${id}/posts`, { method: "POST", body: JSON.stringify({ body }) }),

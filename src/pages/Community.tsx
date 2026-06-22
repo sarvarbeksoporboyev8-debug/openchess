@@ -81,22 +81,6 @@ const TEAMS: [string, number, string, string, string, string, TeamMember[]][] = 
   ["Puzzle Pushers", 1576, "◎", "rgba(189,161,247,.18)", "Daily puzzle streaks, storm leaderboards, and tactics drills for all levels.", "fork_finder", [["fork_finder", "Leader", 2721, "FF", "#bda1f7"], ["tactic_tina", "Member", 2010, "TT", "#86a25e"]]],
 ];
 
-// [name, threads, icon]
-const FORUMCATS: [string, number, string][] = [
-  ["General Discussion", 1842, "◈"], ["Game Analysis", 967, "♟"], ["Openings Theory", 1203, "◳"], ["Off-topic", 654, "☷"],
-];
-
-type ThreadPost = [string, string, string, string]; // author, initial, time, body
-// [title, author, category, time, replies, posts[]]
-const THREADS: [string, string, string, string, number, ThreadPost[]][] = [
-  ["Best response to the London System?", "caro_kann_kid", "Openings Theory", "12m", 34, [["caro_kann_kid", "CK", "12m", "I keep running into the London and my pieces feel passive. What's the most ambitious setup for Black?"], ["the_professor", "TP", "9m", "…d5, …Nf6, …c5 and an early …Qb6 hitting b2 is the principled try. Don't let White get the Stonewall pawn chain for free."], ["g_pawnstorm", "GP", "4m", "Or just play …c5 and …Nc6 and meet Bf4 with …e6/…Bd6 trading the good bishop. Solid and easy to play."]]],
-  ["My first win against a 2000!", "miss_scholar", "General Discussion", "1h", 18, [["miss_scholar", "MS", "1h", "After a year of grinding I finally beat a 2000-rated player with a back-rank trick. So happy I had to share."], ["wins_with_pawns", "WP", "47m", "Congrats! Back-rank tactics are so satisfying. Onwards to 2100."]]],
-  ["Is the Najdorf still good for club players?", "g_pawnstorm", "Openings Theory", "3h", 51, [["g_pawnstorm", "GP", "3h", "Everyone says the Najdorf is too theoretical for sub-2000. But isn't the middlegame understanding worth it?"], ["zwischenzug_z", "ZZ", "2h", "Absolutely. You don't need to memorise 20 moves — just understand the plans (…e5, …b5, queenside play) and you'll be fine."]]],
-  ["Annotated: my 67-move Nimzo grind", "frodo_b", "Game Analysis", "5h", 9, [["frodo_b", "FB", "5h", "Posting my long Nimzo-Indian game. Would love feedback on the endgame technique around move 50."]]],
-  ["Weekly puzzle storm thread", "fork_finder", "General Discussion", "8h", 73, [["fork_finder", "FF", "8h", "Drop your best Storm score this week! I managed 47 — combo of the year."]]],
-  ["What clock do you use OTB?", "silent_bishop", "Off-topic", "1d", 26, [["silent_bishop", "SB", "1d", "Looking for a reliable digital clock for my local club. Recommendations?"]]],
-];
-
 type ConvoMsg = [string, string]; // who, text
 // [name, initial, bg, time, preview, unread, messages[]]
 const CONVOS: [string, string, string, string, string, number, ConvoMsg[]][] = [
@@ -392,9 +376,12 @@ function Forum() {
   const [nc, setNc] = useState({ category: "general", title: "", body: "" });
   const [reply, setReply] = useState("");
   const [err, setErr] = useState("");
+  const [cats, setCats] = useState<Record<string, number>>({});
+  const [activeCat, setActiveCat] = useState<string | null>(null);
 
-  const loadList = () => api.forumThreads().then((r) => setThreads(r.threads)).catch(() => setThreads([]));
-  useEffect(() => { loadList(); }, []);
+  const loadList = (cat?: string | null) => api.forumThreads(cat || undefined).then((r) => setThreads(r.threads)).catch(() => setThreads([]));
+  useEffect(() => { loadList(activeCat); }, [activeCat]);
+  useEffect(() => { api.forumCategories().then((r) => { const m: Record<string, number> = {}; for (const c of r.categories) m[c.category] = c.n; setCats(m); }).catch(() => {}); }, [threads]);
   const open = (id: number) => { setOpenId(id); setDetail(null); api.forumThread(id).then(setDetail).catch(() => {}); };
 
   const submitThread = async () => {
@@ -472,11 +459,15 @@ function Forum() {
     <div style={{ display: "flex", flexWrap: "wrap", gap: 18, alignItems: "flex-start" }}>
       <div style={{ flex: "1 1 220px", minWidth: 200, maxWidth: 280, ...card, overflow: "hidden" }}>
         <div style={{ padding: "13px 16px", fontSize: 14, fontWeight: 700, borderBottom: "1px solid rgba(255,255,255,.05)" }}>Categories</div>
-        {FORUMCATS.map(([name, threads, icon]) => (
-          <div key={name} className="ocrow" style={{ display: "flex", alignItems: "center", gap: 11, padding: "12px 16px", borderBottom: "1px solid rgba(255,255,255,.03)", cursor: "pointer" }}>
-            <div style={{ width: 30, height: 30, borderRadius: 8, background: "rgba(183,148,246,.13)", display: "flex", alignItems: "center", justifyContent: "center", fontSize: 14, color: "#bda1f7" }}>{icon}</div>
-            <div style={{ flex: 1 }}><div style={{ fontSize: 13.5, fontWeight: 600 }}>{name}</div><div style={{ fontSize: 11.5, color: "#8a8a94", fontFamily: font.mono }}>{threads} threads</div></div>
-          </div>
+        <button onClick={() => setActiveCat(null)} className="ocrow" style={{ width: "100%", textAlign: "left", display: "flex", alignItems: "center", gap: 11, padding: "12px 16px", borderBottom: "1px solid rgba(255,255,255,.03)", background: activeCat === null ? color.inset : "transparent" }}>
+          <div style={{ flex: 1, fontSize: 13.5, fontWeight: 600 }}>All threads</div>
+          <span style={{ fontSize: 11.5, color: "#8a8a94", fontFamily: font.mono }}>{Object.values(cats).reduce((a, b) => a + b, 0)}</span>
+        </button>
+        {FORUM_CATEGORIES.map((c) => (
+          <button key={c} onClick={() => setActiveCat(c)} className="ocrow" style={{ width: "100%", textAlign: "left", display: "flex", alignItems: "center", gap: 11, padding: "12px 16px", borderBottom: "1px solid rgba(255,255,255,.03)", background: activeCat === c ? color.inset : "transparent" }}>
+            <div style={{ flex: 1, fontSize: 13.5, fontWeight: 600, textTransform: "capitalize" }}>{c}</div>
+            <span style={{ fontSize: 11.5, color: "#8a8a94", fontFamily: font.mono }}>{cats[c] || 0}</span>
+          </button>
         ))}
       </div>
       <div style={{ flex: "2 1 420px", minWidth: 300, ...card, overflow: "hidden" }}>
