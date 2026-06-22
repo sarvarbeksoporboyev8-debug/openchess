@@ -79,6 +79,7 @@ export const api = {
   deleteStudy: (id: number | string) => req<{ ok: true }>(`/api/studies/${id}`, { method: "DELETE" }),
   // tournaments
   tournaments: () => req<{ tournaments: any[] }>("/api/tournaments"),
+  tournamentDetail: (id: number | string) => req<{ tournament: any; standings: any[] }>(`/api/tournaments/${id}`),
   createTournament: (t: { name: string; tc?: string; variant?: string; rated?: boolean; startsInMin?: number; durationMin?: number }) => req<{ id: number }>("/api/tournaments", { method: "POST", body: JSON.stringify(t) }),
   tournament: (id: number | string) => req<{ tournament: any; standings: any[] }>(`/api/tournaments/${id}`),
   joinTournament: (id: number | string) => req<{ joined: boolean }>(`/api/tournaments/${id}/join`, { method: "POST" }),
