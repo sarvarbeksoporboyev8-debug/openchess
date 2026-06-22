@@ -15,6 +15,7 @@ export interface Move {
   castle?: "K" | "Q";
   rookFrom?: Square;
   rookTo?: Square;
+  drop?: string; // crazyhouse: dropped piece type (uppercase)
 }
 
 export interface MoveRecord {
@@ -26,10 +27,17 @@ export interface MoveRecord {
   to: Square;
   promotion: string | null;
   capture: boolean;
+  drop?: string; // crazyhouse drop
 }
 
+export interface Pockets { w: Record<string, number>; b: Record<string, number> }
+
+export type Variant = "standard" | "chess960" | "threecheck" | "kingofthehill" | "racingkings";
+export interface VariantStatus { winner: Color | null; reason: string }
+
 export class ChessGame {
-  constructor(fen?: string);
+  constructor(fen?: string, variant?: Variant | string);
+  variant: string;
   startFen: string;
   board: (string | null)[];
   turn: Color;
@@ -37,6 +45,9 @@ export class ChessGame {
   ep: string | null;
   halfmove: number;
   fullmove: number;
+  checks: { w: number; b: number };
+  pockets: Pockets;
+  promoted: Set<number>;
   history: MoveRecord[];
   positionCounts: Record<string, number>;
 
@@ -49,12 +60,14 @@ export class ChessGame {
   fen(): string;
   posKey(): string;
   findKing(c: Color): Square;
-  isAttacked(sq: Square, by: Color): boolean;
+  isAttacked(sq: Square, by: Color, ignoreKing?: boolean): boolean;
   pseudoLegal(color: Color): Move[];
   legalMoves(): Move[];
   legalMovesFrom(sq: Square): Move[];
   sanFor(m: Move, legal: Move[]): string;
   move(from: Square, to: Square, promotion?: string | null): MoveRecord | null;
+  drop(type: string, to: Square): MoveRecord | null;
+  variantStatus(): VariantStatus | null;
   inCheck(): boolean;
   isCheckmate(): boolean;
   isStalemate(): boolean;

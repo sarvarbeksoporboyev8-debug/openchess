@@ -114,10 +114,14 @@ function buildRemoteChapters(chapters: any[]): Chapter[] {
   });
 }
 
-const STUDY_COMMENTS = [
-  { author: "rookie_no_more", initial: "R", time: "2d", text: "This cleared up the Berlin endgame for me — thank you!", bg: "#86a25e" },
-  { author: "the_professor", initial: "T", time: "1d", text: "Glad it helped. Chapter 4 has the key technique.", bg: "#bda1f7" },
-];
+const ago = (ts: number) => {
+  const s = Math.max(1, Math.floor((Date.now() - ts) / 1000));
+  if (s < 60) return s + "s";
+  if (s < 3600) return Math.floor(s / 60) + "m";
+  if (s < 86400) return Math.floor(s / 3600) + "h";
+  return Math.floor(s / 86400) + "d";
+};
+const cBg = ["#86a25e", "#bda1f7", "#6fa0c8", "#d8a35e", "#e0976a", "#9bb56a"];
 
 type View = "list" | "create" | "viewer";
 
@@ -138,6 +142,8 @@ export default function Studies() {
   const ply = useRef(0);
   const liked = useRef(false);
   const likeCount = useRef(0);
+  const comments = useRef<{ id: number; author_name: string; body: string; created_at: number }[]>([]);
+  const [commentDraft, setCommentDraft] = useState("");
   const [err, setErr] = useState("");
 
   // new-study form state — each chapter has a name + an optional PGN line
@@ -151,8 +157,14 @@ export default function Studies() {
   const loadMine = () => { if (!user) { remote.current = []; refresh(); return; } api.studies({ mine: true }).then((r) => { remote.current = r.studies.map(remoteToCard); refresh(); }).catch(() => {}); };
   useEffect(() => { if (tab.current === "mine") loadMine(); /* eslint-disable-next-line */ }, [user]);
 
+  const loadComments = (remoteId?: number) => {
+    comments.current = []; setCommentDraft("");
+    if (!remoteId) { refresh(); return; }
+    api.studyComments(remoteId).then((r) => { comments.current = r.comments; refresh(); }).catch(() => {});
+  };
   const open = async (s: Study) => {
     chapterIdx.current = 0; ply.current = 0;
+    loadComments(s.remoteId);
     if (s.remoteId && s.chaps.length === 0) {
       current.current = { ...s }; liked.current = false; likeCount.current = s.likes; view.current = "viewer"; refresh();
       try {
@@ -163,6 +175,13 @@ export default function Studies() {
     } else {
       current.current = s; liked.current = s.liked; likeCount.current = s.likes; view.current = "viewer"; refresh();
     }
+  };
+  const postComment = async () => {
+    const s = current.current; if (!s || !s.remoteId) return;
+    if (!user) { setErr("Sign in to comment."); return; }
+    const body = commentDraft.trim(); if (!body) return;
+    try { const cm = await api.addStudyComment(s.remoteId, body); comments.current = [...comments.current, cm]; setCommentDraft(""); refresh(); }
+    catch (e: any) { setErr(e.message || "Could not post comment"); }
   };
   const backList = () => { view.current = "list"; current.current = null; refresh(); };
   const newStudy = () => { view.current = "create"; setErr(""); setNsName(""); setNsCat("Openings"); setNsVisibility("public"); setNsChapters([{ name: "Chapter 1", pgn: "" }]); refresh(); };
@@ -371,21 +390,27 @@ export default function Studies() {
                     ? <div style={{ fontFamily: '"Newsreader",Georgia,serif', fontSize: 16, lineHeight: 1.55, color: "#d6d6dd" }}>{comment}</div>
                     : <div style={{ fontSize: 13.5, color: "#5e5e68", fontStyle: "italic" }}>Step through the moves — annotations appear here.</div>}
                 </div>
-                <div style={{ background: "#1c1c23", border: "1px solid rgba(255,255,255,.06)", borderRadius: 14, overflow: "hidden" }}>
-                  <div style={{ padding: "11px 15px", borderBottom: "1px solid rgba(255,255,255,.05)", fontSize: 13, fontWeight: 700, display: "flex", alignItems: "center", gap: 8 }}>Comments <span style={{ fontSize: 11, color: "#8a8a94", fontFamily: '"Geist Mono",monospace', fontWeight: 500 }}>{STUDY_COMMENTS.length}</span></div>
-                  <div style={{ padding: "9px 13px", display: "flex", flexDirection: "column", gap: 11 }}>
-                    {STUDY_COMMENTS.map((c, i) => (
-                      <div key={i} style={{ display: "flex", gap: 10 }}>
-                        <div style={{ width: 30, height: 30, borderRadius: 8, background: c.bg, display: "flex", alignItems: "center", justifyContent: "center", fontSize: 12, fontWeight: 700, color: "#1a1024", flexShrink: 0 }}>{c.initial}</div>
-                        <div style={{ flex: 1, minWidth: 0 }}>
-                          <div style={{ display: "flex", alignItems: "center", gap: 7 }}><span style={{ fontSize: 12.5, fontWeight: 600 }}>{c.author}</span><span style={{ fontSize: 11, color: "#6a6a74" }}>{c.time}</span></div>
-                          <div style={{ fontSize: 13, color: "#c3c3cb", lineHeight: 1.45, marginTop: 2 }}>{c.text}</div>
-                        </div>
-                      </div>
-                    ))}
+                {study.remoteId ? (
+                  <div style={{ background: "#1c1c23", border: "1px solid rgba(255,255,255,.06)", borderRadius: 14, overflow: "hidden" }}>
+                    <div style={{ padding: "11px 15px", borderBottom: "1px solid rgba(255,255,255,.05)", fontSize: 13, fontWeight: 700, display: "flex", alignItems: "center", gap: 8 }}>Comments <span style={{ fontSize: 11, color: "#8a8a94", fontFamily: '"Geist Mono",monospace', fontWeight: 500 }}>{comments.current.length}</span></div>
+                    <div style={{ padding: "9px 13px", display: "flex", flexDirection: "column", gap: 11 }}>
+                      {comments.current.length === 0
+                        ? <div style={{ fontSize: 13, color: "#5e5e68", fontStyle: "italic", padding: "4px 0" }}>No comments yet{user ? " — start the discussion." : "."}</div>
+                        : comments.current.map((c, i) => (
+                          <div key={c.id} style={{ display: "flex", gap: 10 }}>
+                            <div style={{ width: 30, height: 30, borderRadius: 8, background: cBg[i % cBg.length], display: "flex", alignItems: "center", justifyContent: "center", fontSize: 12, fontWeight: 700, color: "#1a1024", flexShrink: 0 }}>{(c.author_name[0] || "?").toUpperCase()}</div>
+                            <div style={{ flex: 1, minWidth: 0 }}>
+                              <div style={{ display: "flex", alignItems: "center", gap: 7 }}><span style={{ fontSize: 12.5, fontWeight: 600 }}>{c.author_name}</span><span style={{ fontSize: 11, color: "#6a6a74" }}>{ago(c.created_at)} ago</span></div>
+                              <div style={{ fontSize: 13, color: "#c3c3cb", lineHeight: 1.45, marginTop: 2, whiteSpace: "pre-wrap", wordBreak: "break-word" }}>{c.body}</div>
+                            </div>
+                          </div>
+                        ))}
+                    </div>
+                    {user
+                      ? <div style={{ display: "flex", borderTop: "1px solid rgba(255,255,255,.05)" }}><input value={commentDraft} onChange={(e) => setCommentDraft(e.target.value)} onKeyDown={(e) => e.key === "Enter" && postComment()} placeholder="Add a comment…" style={{ flex: 1, background: "transparent", border: "none", outline: "none", padding: "11px 14px", fontSize: 13, color: "#ececee" }} /><button onClick={postComment} disabled={!commentDraft.trim()} style={{ padding: "0 16px", fontSize: 13, fontWeight: 700, color: commentDraft.trim() ? "#bda1f7" : "#5e5e68" }}>Post</button></div>
+                      : <div style={{ borderTop: "1px solid rgba(255,255,255,.05)", padding: "11px 14px", fontSize: 12.5, color: "#7a7a84" }}>Sign in to comment.</div>}
                   </div>
-                  <div style={{ display: "flex", borderTop: "1px solid rgba(255,255,255,.05)" }}><input placeholder="Add a comment…" style={{ flex: 1, background: "transparent", border: "none", outline: "none", padding: "11px 14px", fontSize: 13, color: "#ececee" }} /></div>
-                </div>
+                ) : null}
               </aside>
             </div>
           </>

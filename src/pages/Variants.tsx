@@ -3,7 +3,7 @@
 import { CSSProperties, useState } from "react";
 import { Link } from "react-router-dom";
 import Board from "../components/Board";
-import { randomChess960Fen } from "../engine/chess";
+import { randomChess960Fen, START_FEN } from "../engine/chess";
 import { color, font } from "../theme/tokens";
 
 interface Variant {
@@ -32,7 +32,7 @@ const VARIANTS: Variant[] = [
     rules: ["A captured piece flips color and goes to the capturing player's pocket.", "Instead of a normal move, you may drop a pocketed piece on any empty square (pawns not on the 1st or 8th rank).", "Dropping a piece to give checkmate is fully legal — and very common."],
   },
   {
-    id: "koth", name: "King of the Hill", icon: "⛰", tagline: "March your king to the center to win.", players: 521, difficulty: 2,
+    id: "kingofthehill", name: "King of the Hill", icon: "⛰", tagline: "March your king to the center to win.", players: 521, difficulty: 2,
     fen: "rnbqkbnr/pppppppp/8/3PP3/3pp3/8/PPP2PPP/RNBQKBNR w KQkq - 0 1",
     intro: "An extra way to win: get your king safely to one of the four central squares (d4, e4, d5, e5). Suddenly the king is an attacker, and racing it to the hill becomes a real plan.",
     rules: ["Moving your king to d4, e4, d5 or e5 wins the game instantly.", "You still can't move into check — the king must reach the center safely.", "Normal checkmate also still wins, so you must juggle attack, defense, and the king-march."],
@@ -104,7 +104,7 @@ export default function Variants() {
           <>
             <div style={{ marginBottom: 22 }}>
               <h1 style={{ margin: 0, fontSize: 25, fontWeight: 800, letterSpacing: "-.02em" }}>Variants</h1>
-              <p style={{ margin: "5px 0 0", fontSize: 14.5, color: color.textDim, maxWidth: 600 }}>Chess, but with a twist. Each variant changes one rule — and everything that follows. Pick one to learn the rules and play.</p>
+              <p style={{ margin: "5px 0 0", fontSize: 14.5, color: color.textDim, maxWidth: 600 }}>Chess, but with a twist. Each variant changes one rule — and everything that follows. Pick one to learn the rules and starting position.</p>
             </div>
             <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill,minmax(280px,1fr))", gap: 16 }}>
               {VARIANTS.map((v) => (
@@ -117,8 +117,8 @@ export default function Variants() {
                     </div>
                   </div>
                   <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", padding: "10px 16px", borderTop: "1px solid rgba(255,255,255,.05)", marginTop: "auto" }}>
-                    <span style={{ fontSize: 11.5, color: color.textMute, fontFamily: font.mono }}>{v.players.toLocaleString()} playing</span>
-                    <span style={{ fontSize: 12.5, fontWeight: 700, color: "#bda1f7" }}>Learn &amp; play →</span>
+                    <span style={{ display: "flex", gap: 3, alignItems: "center" }}>{[0, 1, 2, 3, 4].map((i) => (<span key={i} style={{ width: 7, height: 7, borderRadius: "50%", background: i < v.difficulty ? "#bda1f7" : "#33333b" }} />))}</span>
+                    <span style={{ fontSize: 12.5, fontWeight: 700, color: "#bda1f7" }}>Learn →</span>
                   </div>
                 </button>
               ))}
@@ -131,6 +131,12 @@ export default function Variants() {
           const v = VARIANTS.find((x) => x.id === variantId) || VARIANTS[0];
           const is960 = v.id === "chess960";
           const fen = is960 && fen960 ? fen960 : v.fen;
+          // variants with real engine support — playable vs computer
+          const playable = ["chess960", "threecheck", "kingofthehill", "racingkings", "antichess", "horde", "atomic", "crazyhouse"].includes(v.id);
+          // start position: 960 = rolled board; three-check/KOTH keep the standard start;
+          // racing kings / horde / antichess use their own setup FEN (incl. correct castling rights)
+          const playFen = v.id === "chess960" ? fen : (v.id === "threecheck" || v.id === "kingofthehill") ? START_FEN : v.fen;
+          const playHref = `/game?variant=${v.id}&fen=${encodeURIComponent(playFen)}`;
           const spinStyle: CSSProperties = { display: "inline-block", fontSize: 16, animation: spinning ? "ocspin .36s linear" : "none" };
           return (
             <>
@@ -163,13 +169,22 @@ export default function Variants() {
 
                   <div style={{ display: "flex", gap: 14, flexWrap: "wrap" }}>
                     <div style={{ flex: 1, minWidth: 120, background: color.surface, border: `1px solid ${color.border}`, borderRadius: 13, padding: "13px 15px" }}><div style={{ fontSize: 12, color: color.textMute }}>Difficulty</div><div style={{ display: "flex", gap: 3, marginTop: 6 }}>{[0, 1, 2, 3, 4].map((i) => (<span key={i} style={{ width: 9, height: 9, borderRadius: "50%", background: i < v.difficulty ? "#bda1f7" : "#33333b" }} />))}</div></div>
-                    <div style={{ flex: 1, minWidth: 120, background: color.surface, border: `1px solid ${color.border}`, borderRadius: 13, padding: "13px 15px" }}><div style={{ fontSize: 12, color: color.textMute }}>Players online</div><div style={{ fontSize: 19, fontWeight: 700, fontFamily: font.mono, marginTop: 3, color: "#bda1f7" }}>{v.players.toLocaleString()}</div></div>
                   </div>
 
-                  <div style={{ display: "flex", gap: 10 }}>
-                    <Link to="/game" className="ocplay" style={{ flex: 1, height: 48, borderRadius: 12, background: "linear-gradient(140deg,#bda1f7,#9a73ef)", color: "#1a1024", fontWeight: 800, fontSize: 15, display: "flex", alignItems: "center", justifyContent: "center" }}>Play {v.name}</Link>
-                    <Link to="/game" className="ocghost" style={{ height: 48, padding: "0 18px", borderRadius: 12, background: color.surface, border: "1px solid rgba(255,255,255,.07)", color: "#c3c3cb", fontWeight: 600, fontSize: 14, display: "flex", alignItems: "center" }}>vs Computer</Link>
-                  </div>
+                  {playable ? (
+                    /* implemented at the engine level — play it for real vs the computer */
+                    <div style={{ display: "flex", gap: 10 }}>
+                      <Link to={playHref} className="ocplay" style={{ flex: 1, height: 48, borderRadius: 12, background: "linear-gradient(140deg,#bda1f7,#9a73ef)", color: "#1a1024", fontWeight: 800, fontSize: 15, display: "flex", alignItems: "center", justifyContent: "center" }}>Play {v.name} vs Computer</Link>
+                    </div>
+                  ) : (
+                    /* the remaining variants' rule engines aren't built yet — don't pretend this
+                       position plays by variant rules (it wouldn't); offer standard chess. */
+                    <div style={{ background: "#1a1a21", border: "1px solid rgba(255,255,255,.06)", borderRadius: 13, padding: "14px 16px" }}>
+                      <div style={{ fontSize: 13.5, fontWeight: 700, color: "#d7d7dd" }}>Online play coming soon</div>
+                      <div style={{ fontSize: 13, color: color.textMute, marginTop: 4, lineHeight: 1.5 }}>{v.name} isn't playable yet — the rules above are here to learn it. Want a game now?</div>
+                      <Link to="/" className="ocplay" style={{ marginTop: 11, height: 44, borderRadius: 11, background: "linear-gradient(140deg,#bda1f7,#9a73ef)", color: "#1a1024", fontWeight: 800, fontSize: 14, display: "flex", alignItems: "center", justifyContent: "center" }}>Play standard chess</Link>
+                    </div>
+                  )}
                 </div>
               </div>
             </>

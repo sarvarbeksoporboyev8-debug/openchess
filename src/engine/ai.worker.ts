@@ -22,8 +22,19 @@ const PST = [
 ];
 
 function evaluate(g: any): number {
+  // atomic: a blown-up king is decisive — recognise it so the bot seeks/avoids it
+  if (g.variant === "atomic") {
+    const wk = g.board.includes("K"), bk = g.board.includes("k");
+    if (!bk) return 100000;
+    if (!wk) return -100000;
+  }
   // score from White's perspective, in centipawns
   let s = 0;
+  if (g.variant === "crazyhouse") {
+    // pieces in hand are real material
+    for (const t in g.pockets.w) s += (VAL[t] || 0) * g.pockets.w[t];
+    for (const t in g.pockets.b) s -= (VAL[t] || 0) * g.pockets.b[t];
+  }
   for (let i = 0; i < 64; i++) {
     const p = g.board[i];
     if (!p) continue;
@@ -33,13 +44,15 @@ function evaluate(g: any): number {
     const pst = t === "P" ? PST[white ? i : 63 - i] : 0;
     s += (white ? 1 : -1) * (base + pst);
   }
-  return s;
+  // antichess inverts the goal: you want to SHED material, not accumulate it
+  return g.variant === "antichess" ? -s : s;
 }
 
 function negamax(g: any, depth: number, alpha: number, beta: number, sign: number): number {
   if (depth === 0) return sign * evaluate(g);
   const moves = g.legalMoves();
   if (moves.length === 0) {
+    if (g.variant === "antichess") return 100000 - (10 - depth); // no moves = you win (lost all / stalemated)
     if (g.inCheck()) return -100000 + (10 - depth); // prefer faster mates
     return 0; // stalemate
   }
@@ -67,11 +80,12 @@ function depthForLevel(level: number): number {
   return 5;
 }
 
-function bestMove(fen: string, level: number): any {
-  const g = new ChessGame(fen);
+function bestMove(fen: string, level: number, variant?: string): any {
+  const g = new ChessGame(fen, variant);
   const moves = g.legalMoves();
   if (moves.length === 0) return null;
-  const depth = depthForLevel(level);
+  // crazyhouse drops blow up the branching factor — keep the search shallow so it stays snappy
+  const depth = variant === "crazyhouse" ? Math.min(2, depthForLevel(level)) : depthForLevel(level);
   const sign = g.turn === "w" ? 1 : -1;
 
   // weak levels: blend in randomness so low difficulty feels human-beatable
@@ -96,13 +110,13 @@ function bestMove(fen: string, level: number): any {
 }
 
 self.onmessage = (e: MessageEvent) => {
-  const { id, type, fen, level } = e.data || {};
+  const { id, type, fen, level, variant } = e.data || {};
   try {
     if (type === "bestmove") {
-      const m = bestMove(fen, level || 5);
+      const m = bestMove(fen, level || 5, variant);
       (self as any).postMessage({ id, ok: true, move: m });
     } else if (type === "evaluate") {
-      const g = new ChessGame(fen);
+      const g = new ChessGame(fen, variant);
       (self as any).postMessage({ id, ok: true, cp: evaluate(g) });
     }
   } catch (err: any) {

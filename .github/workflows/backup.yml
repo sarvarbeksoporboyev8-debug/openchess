@@ -1,0 +1,41 @@
+name: D1 backup
+
+# Automated off-box backup of the production D1 database. Runs daily and can be
+# triggered manually. The dump is uploaded as a GitHub artifact (90-day retention),
+# i.e. stored off the Cloudflare account — the recourse if a bad migration or an
+# accidental DELETE corrupts prod (D1 has no point-in-time restore).
+#
+# Requires repo secret CLOUDFLARE_API_TOKEN (D1 read is enough). Account id + db
+# name come from worker/wrangler.toml.
+
+on:
+  schedule:
+    - cron: "0 4 * * *" # 04:00 UTC daily
+  workflow_dispatch: {}
+
+jobs:
+  backup:
+    runs-on: ubuntu-latest
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - run: npm ci
+      - name: Export D1 (remote)
+        working-directory: worker
+        run: |
+          mkdir -p backups
+          STAMP=$(date -u +%Y%m%d-%H%M%S)
+          npx wrangler d1 export openchess --remote --output "backups/openchess-$STAMP.sql"
+          ls -lh backups/
+          echo "STAMP=$STAMP" >> "$GITHUB_ENV"
+      - name: Upload backup artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: d1-backup-${{ env.STAMP }}
+          path: worker/backups/openchess-*.sql
+          retention-days: 90
+          if-no-files-found: error

@@ -2,9 +2,9 @@
 // DCLogic instance fields -> refs + a force-render tick (mirrors refresh()).
 // The bot now uses the real search engine (ai.bestMove) instead of randomMove.
 import { CSSProperties, useEffect, useReducer, useRef } from "react";
-import { Link } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 import InteractiveBoard from "../components/InteractiveBoard";
-import { ChessGame, colorOf } from "../engine/chess";
+import { ChessGame, colorOf, START_FEN, randomChess960Fen } from "../engine/chess";
 import type { MoveRecord } from "../engine/chess";
 import { bestMove } from "../engine/ai";
 import { useSession } from "../lib/session";
@@ -27,12 +27,20 @@ export default function Game() {
   const userRef = useRef(user);
   userRef.current = user;
 
+  // variant play (Chess960 etc.) is launched from the Variants page via ?variant=&fen=
+  const [params] = useSearchParams();
+  const variant = useRef<string>(params.get("variant") || "standard");
+  const startFen = useRef<string>(params.get("fen") || START_FEN);
+  const VARIANT_LABELS: Record<string, string> = { chess960: "Chess960", threecheck: "Three-check", kingofthehill: "King of the Hill", racingkings: "Racing Kings", antichess: "Antichess", horde: "Horde", atomic: "Atomic", crazyhouse: "Crazyhouse" };
+  const variantLabel = useRef<string>(VARIANT_LABELS[variant.current] || "");
+
   // --- engine + game state (refs, mirroring the prototype's instance fields) ---
   const game = useRef<InstanceType<typeof ChessGame> | null>(null);
   const clock = useRef<{ w: number; b: number }>({ w: 300000, b: 300000 });
   const increment = useRef(3);
   const baseTime = useRef(300000);
-  const moveLog = useRef<{ from: number; to: number; promo: string | null }[]>([]);
+  const moveLog = useRef<{ from: number; to: number; promo: string | null; drop?: string }[]>([]);
+  const dropSel = useRef<string | null>(null); // crazyhouse: armed pocket piece
   const lastMove = useRef<{ from: number; to: number } | null>(null);
   const over = useRef(false);
   const started = useRef(false);
@@ -48,7 +56,6 @@ export default function Game() {
   const botName = useRef("Training bot");
   const botRating = useRef(1500);
   const chat = useRef<ChatMsg[]>([]);
-  const spectators = useRef(6);
 
   const lastTs = useRef(0);
   const clockTimer = useRef<ReturnType<typeof setInterval> | null>(null);
@@ -70,13 +77,14 @@ export default function Game() {
   }, []);
 
   function boot() {
-    game.current = new ChessGame();
+    game.current = new ChessGame(startFen.current, variant.current);
     increment.current = 3;
     baseTime.current = 300000;
     clock.current = { w: baseTime.current, b: baseTime.current };
     moveLog.current = [];
     lastMove.current = null;
-    chat.current = [{ system: true, text: botName.current + " joined the game." }, { from: "them", text: "gl hf!" }];
+    dropSel.current = null;
+    chat.current = [{ system: true, text: (variantLabel.current ? variantLabel.current + " · " : "") + botName.current + " joined the game." }, { from: "them", text: "gl hf!" }];
     started.current = true;
     over.current = false;
     result.current = null;
@@ -105,7 +113,7 @@ export default function Game() {
   const boardArray = (): (string | null)[] => {
     const g = game.current!;
     if (isLive()) return g.board;
-    if (viewPly.current === 0) return new ChessGame().board;
+    if (viewPly.current === 0) return new ChessGame(startFen.current, variant.current).board;
     return new ChessGame(g.history[viewPly.current! - 1].fen).board;
   };
   const viewLastMove = () => {
@@ -122,7 +130,14 @@ export default function Game() {
     const gg = new ChessGame(g.history[viewPly.current! - 1].fen);
     return gg.inCheck() ? gg.findKing(gg.turn) : -1;
   };
-  const getTargets = (sq: number) => game.current!.legalMovesFrom(sq).map((m) => m.to);
+  const getTargets = (sq: number) => {
+    const ms = game.current!.legalMovesFrom(sq);
+    const t = new Set(ms.map((m) => m.to));
+    // also expose "king takes own rook" as a castling target (needed for Chess960,
+    // harmless for standard — it just adds the rook square alongside g/c)
+    for (const m of ms) if (m.castle && m.rookFrom !== undefined) t.add(m.rookFrom);
+    return [...t];
+  };
   const getPremoveTargets = (sq: number) => {
     const g = game.current!;
     const p = g.board[sq];
@@ -170,8 +185,26 @@ export default function Game() {
     }
     refresh();
   }
+  function commitDrop(type: string, to: number) {
+    const g = game.current!;
+    const mover = g.turn;
+    const res = g.drop(type, to);
+    if (!res) { refresh(); return; }
+    clock.current[mover] += increment.current * 1000;
+    moveLog.current.push({ from: -1, to, promo: null, drop: type });
+    lastMove.current = { from: to, to };
+    viewPly.current = null;
+    dropSel.current = null;
+    sound(res.san.includes("#") ? "end" : res.san.includes("+") ? "check" : "move");
+    scrollMoves();
+    if (!checkEnd()) { if (g.turn === botColor.current) scheduleBot(); }
+    refresh();
+  }
   function checkEnd() {
     const g = game.current!;
+    // variant win/draw conditions take precedence over standard mate/stalemate
+    const vs = g.variantStatus();
+    if (vs) { end({ winner: vs.winner, reason: vs.reason }); return true; }
     if (g.isCheckmate()) { end({ winner: g.turn === "w" ? "b" : "w", reason: "checkmate" }); return true; }
     if (g.isStalemate()) { end({ winner: null, reason: "stalemate" }); return true; }
     if (g.isInsufficient()) { end({ winner: null, reason: "material" }); return true; }
@@ -186,14 +219,15 @@ export default function Game() {
     const level = levelForRating(botRating.current);
     const minThink = 420 + Math.random() * 500;
     const t0 = performance.now();
-    bestMove(fen, level).then((m) => {
+    bestMove(fen, level, variant.current).then((m) => {
       if (over.current || !game.current || game.current.fen() !== fen) return;
       const wait = Math.max(0, minThink - (performance.now() - t0));
       botT.current = setTimeout(() => {
         if (over.current || !game.current) return;
         const mv = m || game.current.randomMove();
         if (!mv) { checkEnd(); return; }
-        commit(mv.from, mv.to, mv.promotion ? mv.promotion.toUpperCase() : null);
+        if (mv.drop) commitDrop(mv.drop, mv.to); // crazyhouse: bot dropped a piece
+        else commit(mv.from, mv.to, mv.promotion ? mv.promotion.toUpperCase() : null);
       }, wait);
     });
   }
@@ -265,8 +299,11 @@ export default function Game() {
     }, 480);
   };
   function rebuild() {
-    const g = new ChessGame();
-    for (const mv of moveLog.current) g.move(mv.from, mv.to, mv.promo ? mv.promo.toUpperCase() : null);
+    const g = new ChessGame(startFen.current, variant.current);
+    for (const mv of moveLog.current) {
+      if (mv.drop) g.drop(mv.drop, mv.to);
+      else g.move(mv.from, mv.to, mv.promo ? mv.promo.toUpperCase() : null);
+    }
     game.current = g;
     const h = g.history[g.history.length - 1];
     lastMove.current = h ? { from: h.from, to: h.to } : null;
@@ -279,7 +316,9 @@ export default function Game() {
   const rematch = () => newGame(false);
   const newOpponent = () => newGame(true);
   function newGame(fresh: boolean) {
-    game.current = new ChessGame();
+    // a "new opponent" in Chess960 means a fresh random starting position; a rematch keeps it
+    if (fresh && variant.current === "chess960") startFen.current = randomChess960Fen();
+    game.current = new ChessGame(startFen.current, variant.current);
     clock.current = { w: baseTime.current, b: baseTime.current };
     moveLog.current = [];
     lastMove.current = null;
@@ -389,7 +428,7 @@ export default function Game() {
   let resultTitle = "", resultReason = "", resultBadge = "";
   let badgeBg: string = color.raised2, badgeColor: string = color.accent;
   if (r) {
-    const reasons: Record<string, string> = { checkmate: "by checkmate", time: "on time", resignation: "by resignation", stalemate: "Stalemate", material: "Insufficient material", threefold: "Threefold repetition", fifty: "Fifty-move rule", agreement: "Draw by agreement" };
+    const reasons: Record<string, string> = { checkmate: "by checkmate", time: "on time", resignation: "by resignation", stalemate: "Stalemate", material: "Insufficient material", threefold: "Threefold repetition", fifty: "Fifty-move rule", agreement: "Draw by agreement", kingofthehill: "king reached the center", threecheck: "by three checks", racingkings: "king reached the 8th rank", antichess: "all pieces lost", horde: "the horde fell", atomic: "by explosion", draw: "Draw" };
     resultReason = reasons[r.reason] || "";
     if (r.human === "win") { resultTitle = "You won"; resultBadge = "✓"; badgeBg = "rgba(124,140,94,.18)"; badgeColor = "#a3c168"; if (r.reason === "resignation") resultReason = botName.current + " resigned"; }
     else if (r.human === "loss") { resultTitle = "You lost"; resultBadge = "✕"; badgeBg = "rgba(200,90,80,.16)"; badgeColor = "#d98b80"; if (r.reason === "resignation") resultReason = "You resigned"; }
@@ -426,6 +465,29 @@ export default function Game() {
     );
   };
 
+  // crazyhouse: pocket of pieces in hand; the human's bar is clickable to arm a drop
+  const isCz = variant.current === "crazyhouse";
+  const dropTargets = isCz && dropSel.current && g.turn === humanColor.current && !over.current
+    ? g.legalMoves().filter((m) => m.drop === dropSel.current).map((m) => m.to)
+    : [];
+  const PocketBar = ({ c }: { c: Side }) => {
+    const pk = g.pockets[c];
+    const clickable = c === humanColor.current && !over.current;
+    const order = ["Q", "R", "B", "N", "P"];
+    const empty = order.every((t) => !pk[t]);
+    return (
+      <div style={{ display: "flex", gap: 6, alignItems: "center", minHeight: 36, padding: "4px 10px", background: color.surface, border: `1px solid ${color.border}`, borderRadius: 10 }}>
+        {empty ? <span style={{ fontSize: 12, color: color.textMute }}>Pocket empty</span> : order.map((t) => pk[t] ? (
+          <button key={t} disabled={!clickable} onClick={() => { dropSel.current = dropSel.current === t ? null : t; refresh(); }}
+            style={{ display: "flex", alignItems: "center", gap: 3, padding: "3px 8px", borderRadius: 8, cursor: clickable ? "pointer" : "default", background: dropSel.current === t && clickable ? "rgba(183,148,246,.25)" : color.raised, border: `1px solid ${dropSel.current === t && clickable ? color.accent : color.border}` }}>
+            <span style={{ fontSize: 19, lineHeight: 1, color: c === "w" ? "#f6f4ee" : "#2b2b31", WebkitTextStroke: c === "w" ? "1px #46474a" : "1px #08080a" }}>{GLYPH[t]}</span>
+            <span style={{ fontSize: 12, fontFamily: font.mono, color: color.textDim }}>{pk[t]}</span>
+          </button>
+        ) : null)}
+      </div>
+    );
+  };
+
   return (
     <main style={{ flex: 1, display: "flex", justifyContent: "center", padding: "22px 18px 40px", width: "100%" }}>
       <div style={{ display: "flex", flexWrap: "wrap", gap: 22, width: "100%", maxWidth: 1180, alignItems: "flex-start", justifyContent: "center" }}>
@@ -433,6 +495,7 @@ export default function Game() {
         {/* BOARD COLUMN */}
         <section style={{ flex: "1 1 440px", minWidth: 300, maxWidth: "min(720px, calc(100vh - 222px))", display: "flex", flexDirection: "column", gap: 8 }}>
           <PlayerCard c={topColor} />
+          {isCz && <PocketBar c={topColor} />}
 
           <InteractiveBoard
             board={board}
@@ -445,13 +508,16 @@ export default function Game() {
             onMove={onMove}
             lastMove={last}
             checkSquare={checkSq}
+            dropSelected={isCz && g.turn === humanColor.current ? dropSel.current : null}
+            dropTargets={dropTargets}
+            onDrop={commitDrop}
           >
             {promo.current && (
               <div onClick={() => { promo.current = null; refresh(); }} style={{ position: "absolute", inset: 0, background: "rgba(10,10,13,.6)", display: "flex", alignItems: "center", justifyContent: "center", backdropFilter: "blur(3px)", zIndex: 25, borderRadius: 7 }}>
                 <div style={{ background: "#23232c", border: `1px solid ${color.borderStrong}`, borderRadius: 16, padding: "18px 20px", display: "flex", flexDirection: "column", gap: 12, alignItems: "center", animation: "ocpop .14s ease", boxShadow: "0 20px 60px rgba(0,0,0,.55)" }}>
                   <div style={{ fontSize: 13, color: color.textDim, fontWeight: 500 }}>Promote to</div>
                   <div style={{ display: "flex", gap: 8 }}>
-                    {["Q", "R", "B", "N"].map((t) => (
+                    {(variant.current === "antichess" ? ["Q", "R", "B", "N", "K"] : ["Q", "R", "B", "N"]).map((t) => (
                       <button key={t} className="ocpromo" onClick={(e) => { e.stopPropagation(); pickPromo(t); }} style={{ width: 56, height: 56, borderRadius: 12, background: "#2c2c36", border: `1px solid ${color.border}`, display: "flex", alignItems: "center", justifyContent: "center", fontSize: 34, color: "#f3f1ec", WebkitTextStroke: "1.2px #4a4a4a", transition: "all .12s" }}>{GLYPH[t]}</button>
                     ))}
                   </div>
@@ -492,6 +558,7 @@ export default function Game() {
             )}
           </InteractiveBoard>
 
+          {isCz && <PocketBar c={bottomColor} />}
           <PlayerCard c={bottomColor} />
         </section>
 
@@ -502,10 +569,7 @@ export default function Game() {
               <div style={{ width: 34, height: 34, borderRadius: 9, background: "rgba(183,148,246,.14)", display: "flex", alignItems: "center", justifyContent: "center", fontSize: 17, color: color.accent }}>⚡</div>
               <div style={{ flex: 1, lineHeight: 1.15 }}>
                 <div style={{ fontSize: 14.5, fontWeight: 700 }}>Blitz</div>
-                <div style={{ fontSize: 12, color: color.textMute }}>5+3 · Casual · Standard</div>
-              </div>
-              <div style={{ display: "flex", alignItems: "center", gap: 5, fontSize: 12, color: color.textMute }}>
-                <span style={{ width: 7, height: 7, borderRadius: "50%", background: "#7c8c5e", display: "inline-block" }} />{spectators.current}
+                <div style={{ fontSize: 12, color: color.textMute }}>5+3 · Casual · {variantLabel.current || "Standard"}</div>
               </div>
             </div>
 
@@ -553,7 +617,7 @@ export default function Game() {
                     <span style={{ color: "#5e5e68", fontStyle: "italic" }}>{m.text}</span>
                   ) : (
                     <>
-                      <span style={{ fontWeight: 600, color: m.from === "you" ? color.accent : "#86a25e", fontSize: 13 }}>{m.from === "you" ? "alex_knight" : botName.current}</span>
+                      <span style={{ fontWeight: 600, color: m.from === "you" ? color.accent : "#86a25e", fontSize: 13 }}>{m.from === "you" ? (userRef.current?.username || "You") : botName.current}</span>
                       <span style={{ color: "#c3c3cb" }}> {m.text}</span>
                     </>
                   )}

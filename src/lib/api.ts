@@ -55,8 +55,10 @@ export const api = {
   stats: () => req<{ members: number; gamesInPlay: number }>("/api/stats"),
   players: (q?: string) => req<{ players: { username: string; country: string | null; rating: number | null }[] }>(`/api/players${q ? `?q=${encodeURIComponent(q)}` : ""}`),
   nextPuzzle: (rating = 1200) => req<{ puzzle: { id: string; fen: string; moves: string; rating: number; themes: string[] } }>(`/api/puzzles/next?rating=${rating}`),
+  puzzleBatch: (rating = 1200, n = 30) => req<{ puzzles: { id: string; fen: string; moves: string; rating: number; themes: string[] }[] }>(`/api/puzzles/batch?rating=${rating}&n=${n}`),
   attemptPuzzle: (id: string, solved: boolean, ms?: number) =>
     req<{ ok: true }>(`/api/puzzles/${encodeURIComponent(id)}/attempt`, { method: "POST", body: JSON.stringify({ solved, ms }) }),
+  puzzleStats: () => req<{ solved: number; attempts: number; byTheme: { theme: string; solved: number; total: number }[] }>("/api/puzzles/stats"),
   saveGame: (game: Record<string, unknown>) => req<{ id: number; ratingDelta: any }>("/api/games", { method: "POST", body: JSON.stringify(game) }),
   watchLive: () => req<{ games: { id: string; white: string; black: string; tc: string; started_at: number }[] }>("/api/watch/live"),
   // community: forum + follows
@@ -67,6 +69,16 @@ export const api = {
   replyThread: (id: number | string, body: string) => req<{ ok: true }>(`/api/forum/threads/${id}/posts`, { method: "POST", body: JSON.stringify({ body }) }),
   follow: (username: string) => req<{ following: boolean }>(`/api/follow/${encodeURIComponent(username)}`, { method: "POST" }),
   unfollow: (username: string) => req<{ following: boolean }>(`/api/follow/${encodeURIComponent(username)}`, { method: "DELETE" }),
+  // teams (clubs)
+  teams: () => req<{ teams: { id: number; name: string; description: string; leader_id: number | null; leader_name: string | null; members: number }[] }>("/api/teams"),
+  team: (id: number | string) => req<{ team: any; members: { username: string; role: string; joined_at: number; rating: number | null }[]; isMember: boolean }>(`/api/teams/${id}`),
+  createTeam: (name: string, description: string) => req<{ id: number }>("/api/teams", { method: "POST", body: JSON.stringify({ name, description }) }),
+  joinTeam: (id: number | string) => req<{ joined: boolean }>(`/api/teams/${id}/join`, { method: "POST" }),
+  leaveTeam: (id: number | string) => req<{ joined: boolean }>(`/api/teams/${id}/leave`, { method: "POST" }),
+  // direct messages (inbox)
+  conversations: () => req<{ conversations: { other_id: number; username: string; country: string | null; last_at: number; last_body: string; unread: number }[] }>("/api/messages"),
+  messages: (username: string) => req<{ partner: { username: string; country: string | null }; messages: { id: number; sender_id: number; body: string; created_at: number }[]; me: number }>(`/api/messages/${encodeURIComponent(username)}`),
+  sendMessage: (username: string, body: string) => req<{ id: number }>(`/api/messages/${encodeURIComponent(username)}`, { method: "POST", body: JSON.stringify({ body }) }),
   // studies
   studies: (opts: { category?: string; mine?: boolean } = {}) => {
     const q = new URLSearchParams();
@@ -80,6 +92,8 @@ export const api = {
   study: (id: number | string) => req<{ study: any; chapters: any[]; liked: boolean }>(`/api/studies/${id}`),
   likeStudy: (id: number | string) => req<{ liked: boolean; likes: number }>(`/api/studies/${id}/like`, { method: "POST" }),
   deleteStudy: (id: number | string) => req<{ ok: true }>(`/api/studies/${id}`, { method: "DELETE" }),
+  studyComments: (id: number | string) => req<{ comments: { id: number; author_name: string; body: string; created_at: number }[] }>(`/api/studies/${id}/comments`),
+  addStudyComment: (id: number | string, body: string) => req<{ id: number; author_name: string; body: string; created_at: number }>(`/api/studies/${id}/comments`, { method: "POST", body: JSON.stringify({ body }) }),
   // tournaments
   tournaments: () => req<{ tournaments: any[] }>("/api/tournaments"),
   tournamentDetail: (id: number | string) => req<{ tournament: any; standings: any[] }>(`/api/tournaments/${id}`),

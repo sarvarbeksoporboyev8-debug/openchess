@@ -35,6 +35,12 @@ export interface InteractiveBoardProps {
   hintSquare?: number;
   wrongSquare?: number;
   coords?: boolean;
+  /** crazyhouse: the pocket piece type currently armed for dropping (e.g. "N"), or null */
+  dropSelected?: string | null;
+  /** crazyhouse: squares a drop is allowed on (empty squares; pawns off the back ranks) */
+  dropTargets?: number[];
+  /** crazyhouse: fired when the user clicks a drop target with a piece armed */
+  onDrop?: (type: string, to: number) => void;
   /** overlays rendered inside the board's relative container (promotion, result) */
   children?: ReactNode;
 }
@@ -54,7 +60,7 @@ function pieceStyle(piece: string, sizeUnit: string): CSSProperties {
 }
 
 export default function InteractiveBoard(props: InteractiveBoardProps) {
-  const { board, orientation, interactive, humanColor, humanTurn, getTargets, getPremoveTargets, onMove, lastMove = null, checkSquare = -1, hintSquare = -1, wrongSquare = -1, coords = true } = props;
+  const { board, orientation, interactive, humanColor, humanTurn, getTargets, getPremoveTargets, onMove, lastMove = null, checkSquare = -1, hintSquare = -1, wrongSquare = -1, coords = true, dropSelected = null, dropTargets = [], onDrop } = props;
 
   const [, force] = useReducer((n) => n + 1, 0);
   const sel = useRef<number | null>(null);
@@ -79,6 +85,12 @@ export default function InteractiveBoard(props: InteractiveBoardProps) {
   function handleDown(e: React.PointerEvent, sq: number) {
     if (!interactive) return;
     e.preventDefault();
+    // crazyhouse: a pocket piece is armed → clicking a legal empty square drops it
+    if (dropSelected && humanTurn && dropTargets.includes(sq)) {
+      sel.current = null; targets.current = [];
+      onDrop && onDrop(dropSelected, sq);
+      return;
+    }
     if (!humanTurn) {
       // premove capture
       if (premoveSel.current != null && premoveTargets.current.includes(sq)) {
@@ -177,7 +189,7 @@ export default function InteractiveBoard(props: InteractiveBoardProps) {
     const isPre = premove.current && (premove.current.from === sq || premove.current.to === sq);
     const isLast = lastMove && (lastMove.from === sq || lastMove.to === sq);
     const isCheck = checkSquare === sq;
-    const isTarget = targets.current.includes(sq) || premoveTargets.current.includes(sq);
+    const isTarget = targets.current.includes(sq) || premoveTargets.current.includes(sq) || (!!dropSelected && dropTargets.includes(sq));
 
     const isWrong = wrongSquare === sq;
     const isHint = hintSquare === sq;

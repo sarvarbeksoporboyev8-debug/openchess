@@ -282,6 +282,7 @@ app.post("/api/forum/threads/:id/posts", async (c) => {
 app.post("/api/follow/:username", async (c) => {
   const uid = requireUser(c);
   if (!uid) return c.json({ error: "sign in to follow" }, 401);
+  if (!(await rateOk(c, "follow", 60, 600000))) return tooMany(c);
   const target = await c.env.DB.prepare("SELECT id FROM users WHERE username = ? COLLATE NOCASE").bind(c.req.param("username")).first<{ id: number }>();
   if (!target) return c.json({ error: "not found" }, 404);
   if (target.id === uid) return c.json({ error: "cannot follow yourself" }, 400);
@@ -291,10 +292,125 @@ app.post("/api/follow/:username", async (c) => {
 app.delete("/api/follow/:username", async (c) => {
   const uid = requireUser(c);
   if (!uid) return c.json({ error: "sign in" }, 401);
+  if (!(await rateOk(c, "follow", 60, 600000))) return tooMany(c);
   const target = await c.env.DB.prepare("SELECT id FROM users WHERE username = ? COLLATE NOCASE").bind(c.req.param("username")).first<{ id: number }>();
   if (!target) return c.json({ error: "not found" }, 404);
   await c.env.DB.prepare("DELETE FROM follows WHERE follower_id = ? AND followee_id = ?").bind(uid, target.id).run();
   return c.json({ following: false });
+});
+
+// --- community: teams (clubs) ---
+app.get("/api/teams", async (c) => {
+  const rows = await c.env.DB.prepare(
+    "SELECT t.id, t.name, t.description, t.leader_id, lu.username AS leader_name, " +
+    "(SELECT COUNT(*) FROM team_members tm WHERE tm.team_id = t.id) AS members " +
+    "FROM teams t LEFT JOIN users lu ON lu.id = t.leader_id " +
+    "ORDER BY members DESC, t.created_at DESC LIMIT 100"
+  ).all();
+  return c.json({ teams: rows.results });
+});
+
+app.post("/api/teams", async (c) => {
+  const uid = requireUser(c);
+  if (!uid) return c.json({ error: "sign in to create a team" }, 401);
+  if (!(await rateOk(c, "team", 5, 600000))) return tooMany(c);
+  const { name, description } = await c.req.json().catch(() => ({}));
+  if (!name || !String(name).trim()) return c.json({ error: "name required" }, 400);
+  if (String(name).length > 60 || String(description || "").length > 2000) return c.json({ error: "name/description too long" }, 400);
+  const ts = now();
+  const res = await c.env.DB.prepare("INSERT INTO teams (name, description, leader_id, created_at) VALUES (?,?,?,?)").bind(String(name).trim(), String(description || "").trim(), uid, ts).run();
+  const id = res.meta.last_row_id as number;
+  await c.env.DB.prepare("INSERT INTO team_members (team_id, user_id, role, joined_at) VALUES (?,?,?,?)").bind(id, uid, "leader", ts).run();
+  return c.json({ id }, 201);
+});
+
+app.get("/api/teams/:id", async (c) => {
+  const id = c.req.param("id");
+  const team = await c.env.DB.prepare(
+    "SELECT t.id, t.name, t.description, t.leader_id, lu.username AS leader_name, t.created_at FROM teams t LEFT JOIN users lu ON lu.id = t.leader_id WHERE t.id = ?"
+  ).bind(id).first();
+  if (!team) return c.json({ error: "not found" }, 404);
+  const members = await c.env.DB.prepare(
+    "SELECT u.username, tm.role, tm.joined_at, r.rating FROM team_members tm " +
+    "JOIN users u ON u.id = tm.user_id " +
+    "LEFT JOIN ratings r ON r.user_id = u.id AND r.category = 'blitz' " +
+    "WHERE tm.team_id = ? ORDER BY tm.role = 'leader' DESC, r.rating DESC LIMIT 200"
+  ).bind(id).all();
+  const viewer = c.get("userId");
+  const isMember = viewer ? !!(await c.env.DB.prepare("SELECT 1 FROM team_members WHERE team_id = ? AND user_id = ?").bind(id, viewer).first()) : false;
+  return c.json({ team, members: members.results, isMember });
+});
+
+app.post("/api/teams/:id/join", async (c) => {
+  const uid = requireUser(c);
+  if (!uid) return c.json({ error: "sign in to join" }, 401);
+  if (!(await rateOk(c, "teammembership", 40, 600000))) return tooMany(c);
+  const id = c.req.param("id");
+  const team = await c.env.DB.prepare("SELECT id FROM teams WHERE id = ?").bind(id).first();
+  if (!team) return c.json({ error: "not found" }, 404);
+  await c.env.DB.prepare("INSERT OR IGNORE INTO team_members (team_id, user_id, role, joined_at) VALUES (?,?,?,?)").bind(id, uid, "member", now()).run();
+  return c.json({ joined: true });
+});
+
+app.post("/api/teams/:id/leave", async (c) => {
+  const uid = requireUser(c);
+  if (!uid) return c.json({ error: "sign in" }, 401);
+  if (!(await rateOk(c, "teammembership", 40, 600000))) return tooMany(c);
+  const id = c.req.param("id");
+  // the leader can't abandon the team (would orphan it) — delete or hand off first
+  const team = await c.env.DB.prepare("SELECT leader_id FROM teams WHERE id = ?").bind(id).first<{ leader_id: number }>();
+  if (!team) return c.json({ error: "not found" }, 404);
+  if (team.leader_id === uid) return c.json({ error: "the team leader cannot leave their own team" }, 400);
+  await c.env.DB.prepare("DELETE FROM team_members WHERE team_id = ? AND user_id = ?").bind(id, uid).run();
+  return c.json({ joined: false });
+});
+
+// --- community: direct messages (Inbox) ---
+app.get("/api/messages", async (c) => {
+  const uid = requireUser(c);
+  if (!uid) return c.json({ error: "sign in" }, 401);
+  // one row per conversation partner: their username + the latest message + unread count
+  const rows = await c.env.DB.prepare(
+    "WITH conv AS (" +
+    "  SELECT CASE WHEN sender_id = ?1 THEN recipient_id ELSE sender_id END AS other_id, body, created_at, recipient_id, read_at" +
+    "  FROM messages WHERE sender_id = ?1 OR recipient_id = ?1" +
+    ") " +
+    "SELECT conv.other_id, u.username, u.country, MAX(conv.created_at) AS last_at, " +
+    "  (SELECT body FROM conv c2 WHERE c2.other_id = conv.other_id ORDER BY c2.created_at DESC LIMIT 1) AS last_body, " +
+    "  SUM(CASE WHEN conv.recipient_id = ?1 AND conv.read_at IS NULL THEN 1 ELSE 0 END) AS unread " +
+    "FROM conv JOIN users u ON u.id = conv.other_id " +
+    "GROUP BY conv.other_id, u.username, u.country ORDER BY last_at DESC LIMIT 100"
+  ).bind(uid).all();
+  return c.json({ conversations: rows.results });
+});
+
+app.get("/api/messages/:username", async (c) => {
+  const uid = requireUser(c);
+  if (!uid) return c.json({ error: "sign in" }, 401);
+  const other = await c.env.DB.prepare("SELECT id, username, country FROM users WHERE username = ? COLLATE NOCASE").bind(c.req.param("username")).first<{ id: number; username: string; country: string | null }>();
+  if (!other) return c.json({ error: "not found" }, 404);
+  const msgs = await c.env.DB.prepare(
+    "SELECT id, sender_id, body, created_at FROM messages " +
+    "WHERE (sender_id = ?1 AND recipient_id = ?2) OR (sender_id = ?2 AND recipient_id = ?1) " +
+    "ORDER BY created_at ASC LIMIT 300"
+  ).bind(uid, other.id).all();
+  // mark messages they sent us as read
+  await c.env.DB.prepare("UPDATE messages SET read_at = ? WHERE recipient_id = ? AND sender_id = ? AND read_at IS NULL").bind(now(), uid, other.id).run();
+  return c.json({ partner: { username: other.username, country: other.country }, messages: msgs.results, me: uid });
+});
+
+app.post("/api/messages/:username", async (c) => {
+  const uid = requireUser(c);
+  if (!uid) return c.json({ error: "sign in to message" }, 401);
+  if (!(await rateOk(c, "message", 60, 600000))) return tooMany(c);
+  const { body } = await c.req.json().catch(() => ({}));
+  if (!body || !String(body).trim()) return c.json({ error: "message body required" }, 400);
+  if (String(body).length > 4000) return c.json({ error: "message too long" }, 400);
+  const other = await c.env.DB.prepare("SELECT id FROM users WHERE username = ? COLLATE NOCASE").bind(c.req.param("username")).first<{ id: number }>();
+  if (!other) return c.json({ error: "not found" }, 404);
+  if (other.id === uid) return c.json({ error: "cannot message yourself" }, 400);
+  const res = await c.env.DB.prepare("INSERT INTO messages (sender_id, recipient_id, body, created_at) VALUES (?,?,?,?)").bind(uid, other.id, String(body).trim(), now()).run();
+  return c.json({ id: res.meta.last_row_id }, 201);
 });
 
 // --- studies ---
@@ -369,6 +485,33 @@ app.delete("/api/studies/:id", async (c) => {
   return c.json({ ok: true });
 });
 
+// study discussion comments
+app.get("/api/studies/:id/comments", async (c) => {
+  const uid = requireUser(c);
+  const study = await c.env.DB.prepare("SELECT owner_id, visibility FROM studies WHERE id = ?").bind(c.req.param("id")).first<any>();
+  if (!study) return c.json({ error: "not found" }, 404);
+  if (study.visibility === "private" && study.owner_id !== uid) return c.json({ error: "private study" }, 403);
+  const rows = await c.env.DB.prepare("SELECT id, author_name, body, created_at FROM study_comments WHERE study_id = ? ORDER BY created_at ASC LIMIT 200").bind(c.req.param("id")).all();
+  return c.json({ comments: rows.results });
+});
+
+app.post("/api/studies/:id/comments", async (c) => {
+  const uid = requireUser(c);
+  if (!uid) return c.json({ error: "sign in to comment" }, 401);
+  if (!(await rateOk(c, "studycomment", 30, 600000))) return tooMany(c);
+  const id = c.req.param("id");
+  const { body } = await c.req.json().catch(() => ({}));
+  if (!body || !String(body).trim()) return c.json({ error: "comment body required" }, 400);
+  if (String(body).length > 2000) return c.json({ error: "comment too long" }, 400);
+  const study = await c.env.DB.prepare("SELECT owner_id, visibility FROM studies WHERE id = ?").bind(id).first<any>();
+  if (!study) return c.json({ error: "not found" }, 404);
+  if (study.visibility === "private" && study.owner_id !== uid) return c.json({ error: "private study" }, 403);
+  const u = await c.env.DB.prepare("SELECT username FROM users WHERE id = ?").bind(uid).first<{ username: string }>();
+  const ts = now();
+  const res = await c.env.DB.prepare("INSERT INTO study_comments (study_id, author_id, author_name, body, created_at) VALUES (?,?,?,?,?)").bind(id, uid, u!.username, String(body).trim(), ts).run();
+  return c.json({ id: res.meta.last_row_id, author_name: u!.username, body: String(body).trim(), created_at: ts }, 201);
+});
+
 // --- leaderboard ---
 app.get("/api/leaderboard", async (c) => {
   const cat = c.req.query("category") || "blitz";
@@ -423,6 +566,36 @@ app.get("/api/puzzles/next", async (c) => {
   if (!list.length) return c.json({ error: "no puzzles" }, 404);
   const pick = list[Math.floor(Math.random() * Math.min(4, list.length))];
   return c.json({ puzzle: { ...pick, themes: (pick.themes || "").split(" ").filter(Boolean) } });
+});
+
+// a randomized queue around a rating — for Storm/Racer/Streak rapid-fire modes
+app.get("/api/puzzles/batch", async (c) => {
+  if (!(await rateOk(c, "puzzlenext", 120, 600000))) return tooMany(c);
+  const target = clampInt(c.req.query("rating"), 400, 3500, 1200);
+  const n = clampInt(c.req.query("n"), 1, 60, 30);
+  // random sample within a rating window so each session sees a fresh mix
+  let rows = await c.env.DB.prepare("SELECT id, fen, moves, rating, themes FROM puzzles WHERE rating BETWEEN ? AND ? ORDER BY RANDOM() LIMIT ?").bind(target - 350, target + 350, n).all();
+  // widen to the whole set if the band is too thin to fill the queue
+  if ((rows.results as any[]).length < n) rows = await c.env.DB.prepare("SELECT id, fen, moves, rating, themes FROM puzzles ORDER BY RANDOM() LIMIT ?").bind(n).all();
+  const puzzles = (rows.results as any[]).map((p) => ({ ...p, themes: (p.themes || "").split(" ").filter(Boolean) }));
+  return c.json({ puzzles });
+});
+
+// the authed user's real puzzle stats (solved/accuracy + by-theme) — for the dashboard
+app.get("/api/puzzles/stats", async (c) => {
+  const uid = requireUser(c);
+  if (!uid) return c.json({ solved: 0, attempts: 0, byTheme: [] });
+  const tot = await c.env.DB.prepare("SELECT COUNT(*) AS attempts, COALESCE(SUM(solved),0) AS solved FROM puzzle_attempts WHERE user_id = ?").bind(uid).first<any>();
+  const rows = await c.env.DB.prepare("SELECT p.themes, a.solved FROM puzzle_attempts a JOIN puzzles p ON p.id = a.puzzle_id WHERE a.user_id = ? ORDER BY a.created_at DESC LIMIT 2000").bind(uid).all();
+  const tally: Record<string, { solved: number; total: number }> = {};
+  for (const r of rows.results as any[]) {
+    for (const th of String(r.themes || "").split(" ").filter(Boolean)) {
+      const t = (tally[th] ||= { solved: 0, total: 0 });
+      t.total++; if (r.solved) t.solved++;
+    }
+  }
+  const byTheme = Object.entries(tally).map(([theme, v]) => ({ theme, solved: v.solved, total: v.total })).sort((a, b) => b.total - a.total).slice(0, 12);
+  return c.json({ solved: tot?.solved || 0, attempts: tot?.attempts || 0, byTheme });
 });
 
 app.post("/api/puzzles/:id/attempt", async (c) => {
@@ -892,15 +1065,24 @@ app.onError((err: any, c) => {
 async function handleScheduled(_controller: ScheduledController, env: Env, _ctx: ExecutionContext) {
   const t = now();
   const DAY = 86400000;
+  // each maintenance step is isolated so one failing query can't skip the rest of the tick
+  const step = async (label: string, fn: () => Promise<void>) => {
+    try { await fn(); }
+    catch (e: any) { try { await env.DB.prepare("INSERT INTO error_log (kind, message, stack, path, ts) VALUES ('cron', ?, ?, ?, ?)").bind(String(e?.message || e).slice(0, 500), "", label, t).run(); } catch {} }
+  };
+
   // retention + orphan cleanup — these tables only ever grow otherwise
-  await env.DB.prepare("DELETE FROM error_log WHERE ts < ?").bind(t - 30 * DAY).run();        // 30-day error-log retention
-  await env.DB.prepare("DELETE FROM games_live WHERE started_at < ?").bind(t - 6 * 3600000).run(); // live rows orphaned by DO eviction
-  await env.DB.prepare("DELETE FROM sessions WHERE expires_at < ?").bind(t).run();             // expired session rows
-  await env.DB.prepare("DELETE FROM corr_games WHERE status = 'open' AND created_at < ?").bind(t - 14 * DAY).run(); // stale open challenges
-  await env.DB.prepare("DELETE FROM tournaments WHERE starts_at + duration_min * 60000 < ?").bind(t - 30 * DAY).run(); // long-finished tournaments (players cascade)
+  await step("cron:retention", async () => {
+    await env.DB.prepare("DELETE FROM error_log WHERE ts < ?").bind(t - 30 * DAY).run();        // 30-day error-log retention
+    await env.DB.prepare("DELETE FROM games_live WHERE started_at < ?").bind(t - 6 * 3600000).run(); // live rows orphaned by DO eviction
+    await env.DB.prepare("DELETE FROM sessions WHERE expires_at < ?").bind(t).run();             // expired session rows
+    await env.DB.prepare("DELETE FROM corr_games WHERE status = 'open' AND created_at < ?").bind(t - 14 * DAY).run(); // stale open challenges
+    await env.DB.prepare("DELETE FROM tournaments WHERE starts_at + duration_min * 60000 < ?").bind(t - 30 * DAY).run(); // long-finished tournaments (players cascade)
+  });
 
   // Correspondence timeout/forfeit: a player who stops moving past their per-move
   // window flags — the side to move loses. (Bounded per run; the rest settle next tick.)
+  await step("cron:corr-timeout", async () => {
   const overdue = await env.DB.prepare(
     "SELECT * FROM corr_games WHERE status = 'active' AND last_move_at + days_per_move * 86400000 < ? LIMIT 200"
   ).bind(t).all();
@@ -916,11 +1098,13 @@ async function handleScheduled(_controller: ScheduledController, env: Env, _ctx:
       if (g.rated && g.white_id && g.black_id) { try { await applyRatings(env.DB, g.white_id, g.black_id, "classical", result); } catch {} }
     }
   }
+  });
 
   // Glicko-2 RD inflation for players idle >= 1 rating period (1 day): a returning
   // player should be treated as uncertain again (prevents low-RD sandbagging/lock-in).
   // Bounded (LIMIT) + batched so a large idle population can't exhaust the cron's
   // subrequest budget; the unprocessed tail (oldest first) settles on later ticks.
+  await step("cron:rd-inflation", async () => {
   const stale = await env.DB.prepare(
     "SELECT user_id, category, rating, rd, vol, updated_at FROM ratings WHERE games > 0 AND rd < 350 AND updated_at < ? ORDER BY updated_at ASC LIMIT 500"
   ).bind(t - DAY).all();
@@ -933,6 +1117,7 @@ async function handleScheduled(_controller: ScheduledController, env: Env, _ctx:
     updates.push(env.DB.prepare("UPDATE ratings SET rd = ?, updated_at = ? WHERE user_id = ? AND category = ? AND updated_at = ?").bind(inflated.rd, t, r.user_id, r.category, r.updated_at));
   }
   for (let i = 0; i < updates.length; i += 50) await env.DB.batch(updates.slice(i, i + 50));
+  });
 }
 
 export { GameRoom } from "./do/GameRoom";

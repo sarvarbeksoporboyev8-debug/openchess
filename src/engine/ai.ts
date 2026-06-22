@@ -3,7 +3,7 @@
 // Stockfish runs as a classic Web Worker from /engine/ (served by Pages); no
 // external NNUE net, so it fits Pages' asset limits and needs no R2.
 
-type BestMove = { from: number; to: number; promotion?: string } | null;
+type BestMove = { from: number; to: number; promotion?: string; drop?: string } | null;
 const sq = (s: string) => (8 - +s[1]) * 8 + (s.charCodeAt(0) - 97);
 const parseUci = (uci: string): BestMove => (!uci || uci === "(none)" ? null : { from: sq(uci.slice(0, 2)), to: sq(uci.slice(2, 4)), promotion: uci[4] ? uci[4].toUpperCase() : undefined });
 
@@ -93,8 +93,14 @@ function sfBestMove(fen: string, level: number): Promise<BestMove> {
   });
 }
 
-/** Best move for the side to move. Stockfish (level 1..8 → skill+depth); negamax on failure. */
-export async function bestMove(fen: string, level = 5): Promise<BestMove> {
+/** Best move for the side to move. Stockfish (level 1..8 → skill+depth); negamax on failure.
+ *  Non-standard variants route to the built-in negamax engine, which shares the
+ *  variant-aware move generator (Stockfish only knows standard chess). */
+export async function bestMove(fen: string, level = 5, variant = "standard"): Promise<BestMove> {
+  if (variant && variant !== "standard") {
+    const { move } = await nmCall("bestmove", { fen, level, variant });
+    return move ?? null;
+  }
   const run = sfQueue.then(() => sfBestMove(fen, level)); // serialize Stockfish requests
   sfQueue = run.catch(() => {});
   try {

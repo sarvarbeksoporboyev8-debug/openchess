@@ -1,6 +1,6 @@
 // User profile — ratings + recent games from /api/users/:username.
 import { useEffect, useState } from "react";
-import { useParams, Link } from "react-router-dom";
+import { useParams, Link, useNavigate } from "react-router-dom";
 import { api, User } from "../lib/api";
 import { useSession } from "../lib/session";
 import { color, font } from "../theme/tokens";
@@ -10,6 +10,7 @@ const CAT_LABEL: Record<string, string> = { bullet: "Bullet", blitz: "Blitz", ra
 
 export default function Profile() {
   const { username } = useParams();
+  const navigate = useNavigate();
   const { user } = useSession();
   const [data, setData] = useState<(User & { recentGames: any[]; followers: number; following: number; isFollowing: boolean }) | null>(null);
   const [error, setError] = useState("");
@@ -58,9 +59,12 @@ export default function Profile() {
             </div>
           </div>
           {user && user.username !== data.username && (
-            <button onClick={toggleFollow} disabled={busy} style={{ marginLeft: "auto", padding: "10px 20px", borderRadius: 11, fontWeight: 700, fontSize: 14, border: following ? `1px solid ${color.border}` : "none", background: following ? color.surface : "linear-gradient(140deg,#bda1f7,#9a73ef)", color: following ? color.textDim : color.accentInk }}>
-              {following ? "Following ✓" : "Follow"}
-            </button>
+            <div style={{ marginLeft: "auto", display: "flex", gap: 9 }}>
+              <button onClick={() => navigate(`/community?to=${encodeURIComponent(data.username)}`)} style={{ padding: "10px 18px", borderRadius: 11, fontWeight: 700, fontSize: 14, border: `1px solid ${color.border}`, background: color.surface, color: color.textDim }}>Message</button>
+              <button onClick={toggleFollow} disabled={busy} style={{ padding: "10px 20px", borderRadius: 11, fontWeight: 700, fontSize: 14, border: following ? `1px solid ${color.border}` : "none", background: following ? color.surface : "linear-gradient(140deg,#bda1f7,#9a73ef)", color: following ? color.textDim : color.accentInk }}>
+                {following ? "Following ✓" : "Follow"}
+              </button>
+            </div>
           )}
         </div>
 
