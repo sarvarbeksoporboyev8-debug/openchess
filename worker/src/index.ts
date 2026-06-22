@@ -736,7 +736,7 @@ app.post("/api/lobby/seek", async (c) => {
   if (!(await rateOk(c, "seek", 30, 60000))) return tooMany(c); // 30 / min / IP
   const b = await c.req.json().catch(() => ({} as any));
   const { name, userId } = await displayName(c.env, uid);
-  const res = await lobby(c.env).fetch("https://lobby/", { method: "POST", body: JSON.stringify({ action: "seek", tc: b.tc || "5+3", rated: !!b.rated, name, userId }) });
+  const res = await lobby(c.env).fetch("https://lobby/", { method: "POST", body: JSON.stringify({ action: "seek", tc: b.tc || "5+3", rated: !!b.rated, variant: typeof b.variant === "string" ? b.variant : "standard", name, userId }) });
   return new Response(res.body, { headers: { "content-type": "application/json" } });
 });
 app.get("/api/lobby/poll/:seekId", async (c) => {

@@ -512,6 +512,19 @@ class ChessGame {
   }
 }
 
+// canonical starting FEN per variant (chess960 → a fresh random position).
+// threecheck/kingofthehill/atomic/crazyhouse start from the standard position
+// (they keep castling); racing kings / horde / antichess have their own setups.
+const VARIANT_START = {
+  racingkings: "8/8/8/8/8/8/krbnNBRK/qrbnNBRQ w - - 0 1",
+  horde: "rnbqkbnr/pppppppp/8/1PP2PP1/PPPPPPPP/PPPPPPPP/PPPPPPPP/PPPPPPPP w kq - 0 1",
+  antichess: "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w - - 0 1",
+};
+function startFenForVariant(variant) {
+  if (variant === "chess960") return randomChess960Fen();
+  return VARIANT_START[variant] || START_FEN;
+}
+
 function randomChess960Fen() {
   const pos = new Array(8).fill(null);
   pos[[0, 2, 4, 6][(Math.random() * 4) | 0]] = "b";
@@ -525,5 +538,5 @@ function randomChess960Fen() {
   return black + "/pppppppp/8/8/8/8/PPPPPPPP/" + black.toUpperCase() + " w KQkq - 0 1";
 }
 
-export { ChessGame, sqName, FILES, START_FEN, colorOf, typeOf, randomChess960Fen };
-export default { ChessGame, sqName, FILES, START_FEN, colorOf, typeOf, randomChess960Fen };
+export { ChessGame, sqName, FILES, START_FEN, colorOf, typeOf, randomChess960Fen, startFenForVariant };
+export default { ChessGame, sqName, FILES, START_FEN, colorOf, typeOf, randomChess960Fen, startFenForVariant };

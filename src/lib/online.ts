@@ -14,7 +14,7 @@ function authHeaders(json = false): Record<string, string> {
 }
 const post = (p: string, b: unknown) => fetch(BASE + p, { method: "POST", credentials: "include", headers: authHeaders(true), body: JSON.stringify(b) }).then((r) => r.json());
 
-export const seek = (tc: string, rated = false) => post("/api/lobby/seek", { tc, rated }) as Promise<SeekResult>;
+export const seek = (tc: string, rated = false, variant = "standard") => post("/api/lobby/seek", { tc, rated, variant }) as Promise<SeekResult>;
 export const pollSeek = (seekId: string) => fetch(BASE + `/api/lobby/poll/${seekId}`, { credentials: "include", headers: authHeaders() }).then((r) => r.json()) as Promise<SeekResult>;
 export const cancelSeek = (seekId: string) => post("/api/lobby/cancel", { seekId });
 
@@ -31,6 +31,10 @@ export interface LiveState {
   drawOffer: "w" | "b" | null;
   tc: string;
   spectators?: number;
+  // variant play
+  variant?: string;
+  startFen?: string;
+  moveLog?: { from: number; to: number; promo: string | null; drop?: string }[];
 }
 
 export interface GameSocketHandlers {
@@ -99,6 +103,7 @@ export class GameSocket {
   }
 
   move(from: number, to: number, promo?: string | null) { this.send({ t: "move", from, to, promo: promo || null }); }
+  drop(piece: string, to: number) { this.send({ t: "drop", drop: piece, to }); }
   resign() { this.send({ t: "resign" }); }
   offerDraw() { this.send({ t: "draw" }); }
   chat(text: string) { this.send({ t: "chat", text }); }

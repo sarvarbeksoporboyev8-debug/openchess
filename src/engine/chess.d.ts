@@ -86,6 +86,7 @@ export function sqName(r: number, f: number): string;
 export function colorOf(p: string): Color;
 export function typeOf(p: string): string;
 export function randomChess960Fen(): string;
+export function startFenForVariant(variant: string): string;
 
 declare const _default: {
   ChessGame: typeof ChessGame;

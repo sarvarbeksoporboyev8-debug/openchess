@@ -3,6 +3,7 @@
 // single-threaded there are no pairing races. Poll-based so it's easy to drive
 // from any client (and to test with plain fetch).
 import type { Env } from "../index";
+import { startFenForVariant } from "../../../src/engine/chess.js";
 
 interface Seek { name: string; userId: number | null; seekId: string }
 interface Match { gameId: string; color: "white" | "black"; opp: string; tc: string; rated: boolean }
@@ -40,7 +41,9 @@ export class Lobby {
       const rated = !!body.rated;
       const name: string = body.name || "Guest";
       const userId: number | null = body.userId ?? null;
-      const key = `${tc}|${rated}`;
+      const variant: string = body.variant || "standard";
+      // separate matchmaking bucket per variant — only pair like with like
+      const key = `${tc}|${rated}|${variant}`;
       const w = this.waiting[key];
       // don't pair a player with themselves — match on account id when known,
       // falling back to display name for the anonymous case
@@ -59,10 +62,11 @@ export class Lobby {
         // the waiting player picks up its match by polling its seekId
         this.pending[w.seekId] = { gameId, color: seekerWhite ? "black" : "white", opp: name, tc, rated };
         await this.persist();
-        // authorise the room DO->DO so it never trusts client params
+        // authorise the room DO->DO so it never trusts client params. The variant +
+        // its agreed start position (random for chess960) are fixed here, server-side.
         await this.env.GAME_ROOM.get(this.env.GAME_ROOM.idFromName(gameId)).fetch("https://room/init", {
           method: "POST",
-          body: JSON.stringify({ action: "init", gameId, whiteId, whiteName, blackId, blackName, tc, rated, tid: null }),
+          body: JSON.stringify({ action: "init", gameId, whiteId, whiteName, blackId, blackName, tc, rated, tid: null, variant, startFen: startFenForVariant(variant) }),
         });
         return json({ matched: true, gameId, color: seekerWhite ? "white" : "black", opp: w.name, tc, rated });
       }

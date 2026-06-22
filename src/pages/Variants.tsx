@@ -1,9 +1,11 @@
 // Variants — ported from Variants.dc.html.
 // DCLogic class -> function component; VARIANTS data kept verbatim.
-import { CSSProperties, useState } from "react";
-import { Link } from "react-router-dom";
+import { CSSProperties, useRef, useState } from "react";
+import { Link, useNavigate } from "react-router-dom";
 import Board from "../components/Board";
 import { randomChess960Fen, START_FEN } from "../engine/chess";
+import { useSession } from "../lib/session";
+import { seek, pollSeek, cancelSeek } from "../lib/online";
 import { color, font } from "../theme/tokens";
 
 interface Variant {
@@ -70,11 +72,37 @@ const VARIANTS: Variant[] = [
 ];
 
 export default function Variants() {
+  const navigate = useNavigate();
+  const { user } = useSession();
   const [view, setView] = useState<"grid" | "detail">("grid");
   const [variantId, setVariantId] = useState<string | null>(null);
   const [fen960, setFen960] = useState<string | null>(null);
   const [pos960, setPos960] = useState(518);
   const [spinning, setSpinning] = useState(false);
+  const [searching, setSearching] = useState(false);
+  const seekId = useRef<string | null>(null);
+  const pollTimer = useRef<ReturnType<typeof setInterval> | null>(null);
+
+  // online matchmaking for a variant (casual, 5+3) — pairs only with the same variant
+  const playOnline = async (variant: string) => {
+    setSearching(true);
+    try {
+      const go = (id: string, color?: string) => { stopSearch(); navigate(`/play/${id}?color=${color || "white"}&tc=5%2B3&rated=0`); };
+      const r = await seek("5+3", false, variant);
+      if (r.matched && r.gameId) return go(r.gameId, r.color);
+      seekId.current = r.seekId || null;
+      pollTimer.current = setInterval(async () => {
+        if (!seekId.current) return;
+        try { const p = await pollSeek(seekId.current); if (p.matched && p.gameId) go(p.gameId, p.color); } catch {}
+      }, 1200);
+    } catch { stopSearch(); }
+  };
+  const stopSearch = () => {
+    if (pollTimer.current) clearInterval(pollTimer.current);
+    pollTimer.current = null;
+    if (seekId.current) { cancelSeek(seekId.current).catch(() => {}); seekId.current = null; }
+    setSearching(false);
+  };
 
   const roll = () => {
     setFen960(randomChess960Fen());
@@ -172,10 +200,20 @@ export default function Variants() {
                   </div>
 
                   {playable ? (
-                    /* implemented at the engine level — play it for real vs the computer */
-                    <div style={{ display: "flex", gap: 10 }}>
-                      <Link to={playHref} className="ocplay" style={{ flex: 1, height: 48, borderRadius: 12, background: "linear-gradient(140deg,#bda1f7,#9a73ef)", color: "#1a1024", fontWeight: 800, fontSize: 15, display: "flex", alignItems: "center", justifyContent: "center" }}>Play {v.name} vs Computer</Link>
-                    </div>
+                    /* implemented at the engine level — vs the computer or online vs a human */
+                    searching ? (
+                      <div style={{ background: "#1a1a21", border: "1px solid rgba(255,255,255,.06)", borderRadius: 13, padding: "16px", display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12 }}>
+                        <span style={{ fontSize: 14, color: "#d7d7dd" }}>Searching for a {v.name} opponent…</span>
+                        <button onClick={stopSearch} style={{ height: 38, padding: "0 16px", borderRadius: 10, background: color.surface, border: `1px solid ${color.border}`, color: "#c3c3cb", fontWeight: 600, fontSize: 13.5 }}>Cancel</button>
+                      </div>
+                    ) : (
+                      <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
+                        <Link to={playHref} className="ocplay" style={{ flex: "1 1 180px", height: 48, borderRadius: 12, background: "linear-gradient(140deg,#bda1f7,#9a73ef)", color: "#1a1024", fontWeight: 800, fontSize: 15, display: "flex", alignItems: "center", justifyContent: "center" }}>vs Computer</Link>
+                        {user
+                          ? <button onClick={() => playOnline(v.id)} className="ocghost" style={{ flex: "1 1 180px", height: 48, borderRadius: 12, background: color.surface, border: "1px solid rgba(255,255,255,.08)", color: "#d7d7dd", fontWeight: 700, fontSize: 15 }}>Play online</button>
+                          : <Link to={playHref} className="ocghost" style={{ flex: "1 1 180px", height: 48, borderRadius: 12, background: color.surface, border: "1px solid rgba(255,255,255,.08)", color: color.textMute, fontWeight: 600, fontSize: 13, display: "flex", alignItems: "center", justifyContent: "center" }}>Sign in for online play</Link>}
+                      </div>
+                    )
                   ) : (
                     /* the remaining variants' rule engines aren't built yet — don't pretend this
                        position plays by variant rules (it wouldn't); offer standard chess. */

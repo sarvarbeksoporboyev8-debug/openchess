@@ -36,6 +36,7 @@ export default function OnlineGame() {
   const state = useRef<LiveState | null>(null);
   const game = useRef<InstanceType<typeof ChessGame> | null>(null);
   const promo = useRef<{ from: number; to: number } | null>(null);
+  const dropSel = useRef<string | null>(null); // crazyhouse: armed pocket piece
   const chat = useRef<{ name: string; text: string }[]>([]);
   const toast = useRef<string>("");
   const chatField = useRef<HTMLInputElement | null>(null);
@@ -58,7 +59,16 @@ export default function OnlineGame() {
           roleRef.current = srvRole;
         }
         state.current = s;
-        game.current = new ChessGame(s.fen);
+        // rebuild the exact variant state from the agreed start + move log (so
+        // crazyhouse pockets / three-check counts the FEN omits are correct);
+        // fall back to the plain FEN for a standard game with no log
+        if (Array.isArray(s.moveLog)) {
+          const ng = new ChessGame(s.startFen || undefined, s.variant || "standard");
+          for (const mv of s.moveLog) { if (mv.drop) ng.drop(mv.drop, mv.to); else ng.move(mv.from, mv.to, mv.promo ? mv.promo.toUpperCase() : null); }
+          game.current = ng;
+        } else {
+          game.current = new ChessGame(s.fen, s.variant || "standard");
+        }
         clockBase.current = s.clock;
         clockStamp.current = Date.now();
         force();
@@ -106,7 +116,14 @@ export default function OnlineGame() {
   const myTurn = !spectator && s.status === "active" && s.active === myColor;
   const interactive = myTurn && !promo.current;
   const checkSq = g.inCheck() ? g.findKing(g.turn) : -1;
-  const getTargets = (sq: number) => g.legalMovesFrom(sq).map((m) => m.to);
+  const isCz = (s.variant || "standard") === "crazyhouse";
+  const getTargets = (sq: number) => {
+    const ms = g!.legalMovesFrom(sq);
+    const t = new Set(ms.map((m) => m.to));
+    for (const m of ms) if (m.castle && m.rookFrom !== undefined) t.add(m.rookFrom); // king-takes-rook castle (960)
+    return [...t];
+  };
+  const dropTargets = isCz && dropSel.current && myTurn ? g.legalMoves().filter((m) => m.drop === dropSel.current).map((m) => m.to) : [];
 
   function onMove(from: number, to: number) {
     const piece = g!.board[from];
@@ -131,7 +148,7 @@ export default function OnlineGame() {
   const r = s.result;
   let resultTitle = "", resultReason = "";
   if (s.status === "over" && r) {
-    const reasons: Record<string, string> = { checkmate: "by checkmate", time: "on time", resign: "by resignation", stalemate: "Stalemate", material: "Insufficient material", threefold: "Threefold repetition", fifty: "Fifty-move rule", agreement: "Draw by agreement" };
+    const reasons: Record<string, string> = { checkmate: "by checkmate", time: "on time", resign: "by resignation", stalemate: "Stalemate", material: "Insufficient material", threefold: "Threefold repetition", fifty: "Fifty-move rule", agreement: "Draw by agreement", kingofthehill: "king reached the center", threecheck: "by three checks", racingkings: "king reached the 8th rank", antichess: "all pieces lost", horde: "the horde fell", atomic: "by explosion", draw: "Draw" };
     if (r.winner === null) resultTitle = "Draw";
     else resultTitle = r.winner === myColor ? "You won" : "You lost";
     resultReason = reasons[r.reason] || r.reason;
@@ -149,6 +166,24 @@ export default function OnlineGame() {
     </div>
   );
 
+  // crazyhouse pocket bar (the human's is clickable to arm a drop)
+  const PocketBar = ({ c }: { c: Side }) => {
+    const pk: Record<string, number> = (g as any).pockets?.[c] || {};
+    const clickable = !spectator && c === myColor && myTurn;
+    const order = ["Q", "R", "B", "N", "P"];
+    const empty = order.every((t) => !pk[t]);
+    return (
+      <div style={{ display: "flex", gap: 6, alignItems: "center", minHeight: 34, padding: "4px 10px", background: color.surface, border: `1px solid ${color.border}`, borderRadius: 10 }}>
+        {empty ? <span style={{ fontSize: 12, color: color.textMute }}>Pocket empty</span> : order.map((t) => pk[t] ? (
+          <button key={t} disabled={!clickable} onClick={() => { dropSel.current = dropSel.current === t ? null : t; force(); }} style={{ display: "flex", alignItems: "center", gap: 3, padding: "3px 8px", borderRadius: 8, cursor: clickable ? "pointer" : "default", background: dropSel.current === t && clickable ? "rgba(183,148,246,.25)" : color.raised, border: `1px solid ${dropSel.current === t && clickable ? color.accent : color.border}` }}>
+            <span style={{ fontSize: 19, lineHeight: 1, color: c === "w" ? "#f6f4ee" : "#2b2b31", WebkitTextStroke: c === "w" ? "1px #46474a" : "1px #08080a" }}>{GLYPH[t]}</span>
+            <span style={{ fontSize: 12, fontFamily: font.mono, color: color.textDim }}>{pk[t]}</span>
+          </button>
+        ) : null)}
+      </div>
+    );
+  };
+
   const rows = [];
   for (let i = 0; i < s.sans.length; i += 2) rows.push({ num: i / 2 + 1, w: s.sans[i], b: s.sans[i + 1] });
 
@@ -157,6 +192,7 @@ export default function OnlineGame() {
       <div style={{ display: "flex", flexWrap: "wrap", gap: 22, width: "100%", maxWidth: 1100, alignItems: "flex-start", justifyContent: "center" }}>
         <section style={{ flex: "1 1 440px", minWidth: 300, maxWidth: "min(720px, calc(100vh - 222px))", display: "flex", flexDirection: "column", gap: 8 }}>
           <PlayerCard c={topColor} />
+          {isCz && <PocketBar c={topColor} />}
           <InteractiveBoard
             board={g.board}
             orientation={orientation}
@@ -167,11 +203,14 @@ export default function OnlineGame() {
             onMove={onMove}
             lastMove={s.lastMove}
             checkSquare={checkSq}
+            dropSelected={isCz && myTurn ? dropSel.current : null}
+            dropTargets={dropTargets}
+            onDrop={(t, sq) => { dropSel.current = null; sock.current?.drop(t, sq); force(); }}
           >
             {promo.current && (
               <div onClick={() => { promo.current = null; force(); }} style={{ position: "absolute", inset: 0, background: "rgba(10,10,13,.6)", display: "flex", alignItems: "center", justifyContent: "center", backdropFilter: "blur(3px)", zIndex: 25, borderRadius: 7 }}>
                 <div style={{ background: "#23232c", border: `1px solid ${color.borderStrong}`, borderRadius: 16, padding: 18, display: "flex", gap: 8 }}>
-                  {["Q", "R", "B", "N"].map((t) => (
+                  {((s.variant === "antichess") ? ["Q", "R", "B", "N", "K"] : ["Q", "R", "B", "N"]).map((t) => (
                     <button key={t} onClick={(e) => { e.stopPropagation(); pickPromo(t); }} style={{ width: 54, height: 54, borderRadius: 12, background: "#2c2c36", border: `1px solid ${color.border}`, fontSize: 33, color: "#f3f1ec", WebkitTextStroke: "1.1px #4a4a4a" }}>{GLYPH[t]}</button>
                   ))}
                 </div>
@@ -191,6 +230,7 @@ export default function OnlineGame() {
               </div>
             )}
           </InteractiveBoard>
+          {isCz && <PocketBar c={bottomColor} />}
           <PlayerCard c={bottomColor} />
         </section>
 

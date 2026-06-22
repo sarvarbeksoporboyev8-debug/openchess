@@ -20,9 +20,11 @@ interface State {
   blackId: number | null;
   tc: string;
   rated: boolean;
+  variant: string;        // standard | chess960 | threecheck | ...
+  startFen: string;       // agreed starting position (random for chess960); "" = standard
   base: number;
   inc: number;
-  moveLog: { from: number; to: number; promo: string | null }[];
+  moveLog: { from: number; to: number; promo: string | null; drop?: string }[];
   clock: { w: number; b: number };
   active: Color;
   lastTs: number;
@@ -41,7 +43,7 @@ const WAIT_MS = 60000;         // a paired game must have both players connect w
 const CLEANUP_MS = 3600000;    // free DO storage 1h after a game ends / a waiting room aborts
 
 function freshState(): State {
-  return { gameId: "", white: null, black: null, whiteId: null, blackId: null, tc: "5+3", rated: false, base: 300000, inc: 3000, moveLog: [], clock: { w: 300000, b: 300000 }, active: "w", lastTs: 0, status: "waiting", result: null, lastMove: null, drawOffer: null, abandon: null, waitDeadline: null, cleanupAt: null, tid: null };
+  return { gameId: "", white: null, black: null, whiteId: null, blackId: null, tc: "5+3", rated: false, variant: "standard", startFen: "", base: 300000, inc: 3000, moveLog: [], clock: { w: 300000, b: 300000 }, active: "w", lastTs: 0, status: "waiting", result: null, lastMove: null, drawOffer: null, abandon: null, waitDeadline: null, cleanupAt: null, tid: null };
 }
 function parseTc(tc: string): { base: number; inc: number } {
   const m = /^(\d+)\+(\d+)$/.exec(tc || "5+3");
@@ -59,9 +61,13 @@ export class GameRoom {
     });
   }
 
+  private newGame() { return new ChessGame(this.st.startFen || undefined, this.st.variant); }
   private rebuild() {
-    this.game = new ChessGame();
-    for (const mv of this.st.moveLog) this.game.move(mv.from, mv.to, mv.promo ? mv.promo.toUpperCase() : null);
+    this.game = this.newGame();
+    for (const mv of this.st.moveLog) {
+      if (mv.drop) this.game.drop(mv.drop, mv.to);
+      else this.game.move(mv.from, mv.to, mv.promo ? mv.promo.toUpperCase() : null);
+    }
   }
   private save() { return this.state.storage.put("st", this.st); }
 
@@ -92,6 +98,9 @@ export class GameRoom {
         this.st.base = base; this.st.inc = inc; this.st.clock = { w: base, b: base };
         this.st.rated = !!b.rated;
         this.st.tid = b.tid != null ? Number(b.tid) || null : null;
+        // variant + agreed start position are fixed by the matchmaker (server-side)
+        this.st.variant = typeof b.variant === "string" ? b.variant : "standard";
+        this.st.startFen = typeof b.startFen === "string" ? b.startFen : "";
         await this.save();
       }
       return new Response(JSON.stringify({ ok: true }), { headers: { "content-type": "application/json" } });
@@ -142,7 +151,7 @@ export class GameRoom {
   private startGame() {
     const { base, inc } = parseTc(this.st.tc);
     this.st.base = base; this.st.inc = inc;
-    this.game = new ChessGame();
+    this.game = this.newGame();
     this.st.moveLog = [];
     this.st.clock = { w: base, b: base };
     this.st.active = "w";
@@ -224,17 +233,19 @@ export class GameRoom {
     if (msg.t === "chat") { this.broadcast({ type: "chat", name: (ws.deserializeAttachment() || {}).name || "?", text: String(msg.text || "").slice(0, 200) }); return; }
     if (this.st.status !== "active" || !myColor) return;
 
-    if (msg.t === "move") {
+    if (msg.t === "move" || msg.t === "drop") {
       if (this.st.active !== myColor) { ws.send(JSON.stringify({ type: "reject", reason: "not your turn" })); return; }
       const elapsed = Date.now() - this.st.lastTs;
       if (this.st.clock[myColor] - elapsed <= 0) { await this.end(myColor === "w" ? "b" : "w", "time"); return; }
-      const rec = this.game.move(msg.from, msg.to, msg.promo || null);
+      // crazyhouse: a drop places a pocketed piece; otherwise a normal move
+      const isDrop = msg.t === "drop";
+      const rec = isDrop ? this.game.drop(msg.drop, msg.to) : this.game.move(msg.from, msg.to, msg.promo || null);
       if (!rec) { ws.send(JSON.stringify({ type: "reject", reason: "illegal move" })); return; }
       this.st.clock[myColor] = this.st.clock[myColor] - elapsed + this.st.inc;
       this.st.active = myColor === "w" ? "b" : "w";
       this.st.lastTs = Date.now();
-      this.st.moveLog.push({ from: msg.from, to: msg.to, promo: msg.promo || null });
-      this.st.lastMove = { from: msg.from, to: msg.to };
+      if (isDrop) { this.st.moveLog.push({ from: -1, to: msg.to, promo: null, drop: msg.drop }); this.st.lastMove = { from: msg.to, to: msg.to }; }
+      else { this.st.moveLog.push({ from: msg.from, to: msg.to, promo: msg.promo || null }); this.st.lastMove = { from: msg.from, to: msg.to }; }
       this.st.drawOffer = null;
       await this.save();
       this.broadcast({ type: "move", san: rec.san, ...this.snapshot() });
@@ -269,6 +280,9 @@ export class GameRoom {
 
   private async checkEnd(): Promise<boolean> {
     const g = this.game;
+    // variant win/draw conditions take precedence over standard mate/stalemate
+    const vs = g.variantStatus();
+    if (vs) { await this.end(vs.winner, vs.reason); return true; }
     if (g.isCheckmate()) { await this.end(g.turn === "w" ? "b" : "w", "checkmate"); return true; }
     if (g.isStalemate()) { await this.end(null, "stalemate"); return true; }
     if (g.isInsufficient()) { await this.end(null, "material"); return true; }
@@ -336,6 +350,11 @@ export class GameRoom {
       black: this.st.black,
       tc: this.st.tc,
       rated: this.st.rated,
+      variant: this.st.variant,
+      startFen: this.st.startFen,
+      // full move log (incl. drops) so the client can rebuild exact variant state
+      // — pockets/check-counts that the FEN doesn't carry (crazyhouse, three-check)
+      moveLog: this.st.moveLog,
       active: this.st.active,
       lastMove: this.st.lastMove,
       drawOffer: this.st.drawOffer,
