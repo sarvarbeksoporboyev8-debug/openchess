@@ -55,22 +55,6 @@ const TROPHIES: [string, string, string, string][] = [
   ["♞", "1000 games milestone", "Played 1,000 blitz games", "#86a25e"],
 ];
 
-// [name, rating, country, trend]
-const LB: Record<string, [string, number, string, string][]> = {
-  Bullet: [["shadowmate", 2978, "NO", "+5"], ["quick_knight", 2944, "US", "+12"], ["zugzwang_zoe", 2910, "DE", "−3"], ["pawnstormer", 2888, "IN", "+8"], ["flagfall_99", 2871, "RU", "+1"], ["bongcloud_fan", 2855, "BR", "−6"], ["tempo_tom", 2840, "FR", "+4"], ["bullet_betty", 2828, "GB", "+9"], ["h4_attacker", 2811, "PL", "−2"], ["nps_ned", 2799, "CA", "+3"]],
-  Blitz: [["deep_pawn", 2840, "US", "+7"], ["endgame_emma", 2812, "FR", "+3"], ["pin_to_win", 2799, "AR", "−5"], ["rookie_no_more", 2785, "GB", "+2"], ["the_lucena", 2770, "ES", "+6"], ["prophylaxis", 2762, "NL", "−1"], ["blitz_betty", 2750, "SE", "+4"], ["calc_king", 2738, "DE", "+8"], ["fork_finder", 2721, "IT", "−3"], ["zeitnot", 2710, "AT", "+1"]],
-  Rapid: [["slow_n_steady", 2755, "SE", "+2"], ["positional_pat", 2740, "CA", "+5"], ["iqp_lover", 2728, "PL", "−4"], ["berlin_wall", 2715, "GB", "+3"], ["maroczy_bind", 2702, "HU", "+7"], ["fortress_b", 2695, "IT", "−2"], ["quiet_move", 2680, "JP", "+1"], ["the_squeeze", 2668, "US", "+6"], ["space_advantage", 2655, "BR", "−3"], ["zugzwanger", 2641, "DE", "+4"]],
-  Classical: [["deep_think", 2710, "RU", "+3"], ["the_professor", 2698, "DE", "+1"], ["slow_burn", 2685, "US", "+5"], ["patient_pat", 2672, "FR", "−2"], ["wall_builder", 2660, "NL", "+4"], ["long_game_len", 2648, "GB", "+2"], ["endgame_eddie", 2635, "ES", "−1"], ["calm_carl", 2622, "SE", "+6"], ["grind_it_out", 2610, "CA", "+3"], ["steady_sam", 2598, "AU", "−4"]],
-};
-
-// [name, rating, country, online]
-const PLAYERS: [string, number, string, number][] = [
-  ["wins_with_pawns", 1812, "US", 1], ["rookie_no_more", 2785, "GB", 1], ["endgame_emma", 2812, "FR", 0],
-  ["g_pawnstorm", 1740, "BR", 1], ["caro_kann_kid", 1869, "DE", 0], ["zwischenzug_z", 2076, "PL", 1],
-  ["silent_bishop", 1934, "NL", 0], ["miss_scholar", 1556, "IN", 1], ["frodo_b", 1822, "NZ", 0],
-  ["the_lucena", 2770, "ES", 1], ["tempo_tom", 2840, "FR", 1], ["deep_pawn", 2840, "US", 0],
-];
-
 type TeamMember = [string, string, number, string, string]; // name, role, rating, initial, bg
 // [name, members, icon, bg, desc, leader, members[]]
 const TEAMS: [string, number, string, string, string, string, TeamMember[]][] = [
@@ -265,8 +249,10 @@ function Profile({ chartVar, setChartVar, resultFilter, setResultFilter, followi
 
 // ----- LEADERBOARDS -----
 function Leaderboards({ lbTab, setLbTab }: { lbTab: string; setLbTab: (v: string) => void }) {
+  const navigate = useNavigate();
   const lbTabs = ["Bullet", "Blitz", "Rapid", "Classical"];
-  const list = LB[lbTab] || [];
+  const [rows, setRows] = useState<any[] | null>(null);
+  useEffect(() => { setRows(null); api.leaderboard(lbTab.toLowerCase(), 50).then((r) => setRows(r.players)).catch(() => setRows([])); }, [lbTab]);
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
       <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
@@ -275,17 +261,18 @@ function Leaderboards({ lbTab, setLbTab }: { lbTab: string; setLbTab: (v: string
         ))}
       </div>
       <div style={{ ...card, overflow: "hidden" }}>
-        {list.map(([name, rating, c, trend], i) => {
+        {rows === null ? <div style={{ padding: 22, color: color.textMute, fontSize: 13.5 }}>Loading…</div>
+          : rows.length === 0 ? <div style={{ padding: 22, color: color.textFaint, fontSize: 13.5 }}>No ranked players yet — play 5+ rated {lbTab.toLowerCase()} games to appear here.</div>
+          : rows.map((p: any, i: number) => {
           const rankColor = i === 0 ? "#e8c46a" : i === 1 ? "#c8c8d0" : i === 2 ? "#cd9b6a" : "#6a6a74";
           return (
-            <div key={name} className="ocrow" style={{ display: "flex", alignItems: "center", gap: 13, padding: "12px 18px", borderBottom: "1px solid rgba(255,255,255,.03)" }}>
+            <button key={p.username + i} onClick={() => navigate(`/user/${p.username}`)} className="ocrow" style={{ width: "100%", textAlign: "left", display: "flex", alignItems: "center", gap: 13, padding: "12px 18px", borderBottom: "1px solid rgba(255,255,255,.03)" }}>
               <span style={{ fontSize: 14, fontWeight: 700, fontFamily: font.mono, width: 24, color: rankColor }}>{i + 1}</span>
-              <div style={{ width: 34, height: 34, borderRadius: 9, background: avatarBg(i), display: "flex", alignItems: "center", justifyContent: "center", fontSize: 13, fontWeight: 700, color: "#1a1024" }}>{name[0].toUpperCase()}</div>
-              <span style={{ fontSize: 10, fontWeight: 700, color: "#9a9aa6", background: "#262630", borderRadius: 4, padding: "2px 6px", fontFamily: font.mono }}>{c}</span>
-              <span style={{ flex: 1, fontSize: 14, fontWeight: 500, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{name}</span>
-              <span style={trendStyle(trend)}>{trend}</span>
-              <span style={{ fontSize: 15, fontWeight: 700, fontFamily: font.mono, color: "#cdb8f5", width: 54, textAlign: "right" }}>{rating}</span>
-            </div>
+              <div style={{ width: 34, height: 34, borderRadius: 9, background: avatarBg(i), display: "flex", alignItems: "center", justifyContent: "center", fontSize: 13, fontWeight: 700, color: "#1a1024" }}>{p.username[0].toUpperCase()}</div>
+              <span style={{ fontSize: 10, fontWeight: 700, color: "#9a9aa6", background: "#262630", borderRadius: 4, padding: "2px 6px", fontFamily: font.mono }}>{p.country || "··"}</span>
+              <span style={{ flex: 1, fontSize: 14, fontWeight: 500, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{p.username}</span>
+              <span style={{ fontSize: 15, fontWeight: 700, fontFamily: font.mono, color: "#cdb8f5", width: 54, textAlign: "right" }}>{Math.round(p.rating)}</span>
+            </button>
           );
         })}
       </div>
@@ -295,25 +282,31 @@ function Leaderboards({ lbTab, setLbTab }: { lbTab: string; setLbTab: (v: string
 
 // ----- PLAYERS -----
 function Players({ search, setSearch }: { search: string; setSearch: (v: string) => void }) {
-  const players = PLAYERS.filter((p) => p[0].toLowerCase().includes(search.toLowerCase()));
+  const navigate = useNavigate();
+  const [rows, setRows] = useState<{ username: string; country: string | null; rating: number | null }[] | null>(null);
+  useEffect(() => {
+    const t = setTimeout(() => api.players(search.trim() || undefined).then((r) => setRows(r.players)).catch(() => setRows([])), 250);
+    return () => clearTimeout(t);
+  }, [search]);
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
       <div style={{ display: "flex", alignItems: "center", gap: 10, background: "#1c1c23", border: "1px solid rgba(255,255,255,.07)", borderRadius: 13, padding: "4px 4px 4px 16px", maxWidth: 480 }}>
         <span style={{ color: "#6a6a74", fontSize: 16 }}>⌕</span>
         <input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search players…" style={{ flex: 1, background: "transparent", border: "none", outline: "none", padding: "11px 6px", fontSize: 14, color: "#ececee" }} />
       </div>
-      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill,minmax(240px,1fr))", gap: 12 }}>
-        {players.map(([name, rating, c, online], i) => (
-          <div key={name} className="occard" style={{ display: "flex", alignItems: "center", gap: 12, background: "#1c1c23", border: "1px solid rgba(255,255,255,.06)", borderRadius: 13, padding: "13px 15px" }}>
-            <div style={{ width: 40, height: 40, borderRadius: 10, background: avatarBg(i), display: "flex", alignItems: "center", justifyContent: "center", fontSize: 15, fontWeight: 700, color: "#1a1024", flexShrink: 0 }}>{name[0].toUpperCase()}</div>
-            <div style={{ flex: 1, minWidth: 0 }}>
-              <div style={{ fontSize: 14, fontWeight: 600, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{name}</div>
-              <div style={{ fontSize: 12, color: "#8a8a94" }}>{c} · <span style={{ fontFamily: font.mono }}>{rating}</span></div>
-            </div>
-            <span style={{ width: 8, height: 8, borderRadius: "50%", flexShrink: 0, background: online ? "#86a25e" : "#4a4a52" }} />
-          </div>
-        ))}
-      </div>
+      {rows === null ? <div style={{ color: color.textMute, fontSize: 13.5 }}>Loading…</div>
+        : rows.length === 0 ? <div style={{ color: color.textFaint, fontSize: 13.5 }}>No players found.</div>
+        : <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill,minmax(240px,1fr))", gap: 12 }}>
+          {rows.map((p, i) => (
+            <button key={p.username + i} onClick={() => navigate(`/user/${p.username}`)} className="occard" style={{ textAlign: "left", display: "flex", alignItems: "center", gap: 12, background: "#1c1c23", border: "1px solid rgba(255,255,255,.06)", borderRadius: 13, padding: "13px 15px" }}>
+              <div style={{ width: 40, height: 40, borderRadius: 10, background: avatarBg(i), display: "flex", alignItems: "center", justifyContent: "center", fontSize: 15, fontWeight: 700, color: "#1a1024", flexShrink: 0 }}>{p.username[0].toUpperCase()}</div>
+              <div style={{ flex: 1, minWidth: 0 }}>
+                <div style={{ fontSize: 14, fontWeight: 600, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{p.username}</div>
+                <div style={{ fontSize: 12, color: "#8a8a94" }}>{p.country || "··"} · <span style={{ fontFamily: font.mono }}>{p.rating ? Math.round(p.rating) : "—"}</span></div>
+              </div>
+            </button>
+          ))}
+        </div>}
     </div>
   );
 }

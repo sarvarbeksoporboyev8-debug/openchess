@@ -290,12 +290,15 @@ export default function Home() {
           <div style={{ textAlign: "center" }}>
             <div style={{ width: 64, height: 64, margin: "0 auto", borderRadius: "50%", border: "3px solid rgba(183,148,246,.18)", borderTopColor: color.accent, animation: "ocspin .9s linear infinite" }} />
             <div style={{ fontSize: 20, fontWeight: 800, marginTop: 20 }}>Searching…</div>
-            <div style={{ fontSize: 14, color: color.textDim, marginTop: 4 }}>Finding an opponent near your rating</div>
+            <div style={{ fontSize: 14, color: color.textDim, marginTop: 4 }}>{searchSecs > 15 ? "No opponent yet — this can take a while when few players are online." : "Finding an opponent near your rating"}</div>
             <div style={{ display: "flex", alignItems: "center", justifyContent: "center", gap: 16, margin: "18px 0 6px", fontFamily: font.mono }}>
-              <span style={{ fontSize: 13, color: color.textMute }}>{searchTC} · {40 + ((Math.sin(searchSecs) * 8) | 0) + 12} in pool</span>
+              <span style={{ fontSize: 13, color: color.textMute }}>{searchTC}</span>
               <span style={{ fontSize: 13, color: color.accent }}>{searchSecs.toFixed(1)}s</span>
             </div>
-            <button onClick={cancelSearch} className="ocghost" style={{ width: "100%", height: 44, borderRadius: 12, background: color.raised2, border: `1px solid ${color.border}`, color: "#d7d7dd", fontWeight: 600, fontSize: 14, marginTop: 12 }}>Cancel</button>
+            {searchSecs > 15 && (
+              <button onClick={() => { cancelSearch(); navigate("/game"); }} style={{ width: "100%", height: 44, borderRadius: 12, background: gradient.accent, color: color.accentInk, fontWeight: 700, fontSize: 14, marginTop: 4 }}>Play the computer instead</button>
+            )}
+            <button onClick={cancelSearch} className="ocghost" style={{ width: "100%", height: 44, borderRadius: 12, background: color.raised2, border: `1px solid ${color.border}`, color: "#d7d7dd", fontWeight: 600, fontSize: 14, marginTop: 8 }}>Cancel</button>
           </div>
         </Modal>
       )}

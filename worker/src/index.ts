@@ -222,6 +222,17 @@ app.get("/api/forum/threads", async (c) => {
   return c.json({ threads: rows.results });
 });
 
+// players directory (real users, searchable) — for Community → Players
+app.get("/api/players", async (c) => {
+  const q = (c.req.query("q") || "").trim().slice(0, 40);
+  const limit = clampInt(c.req.query("limit"), 1, 50, 40);
+  const sql = "SELECT u.username, u.country, r.rating FROM users u LEFT JOIN ratings r ON r.user_id = u.id AND r.category = 'blitz'";
+  const rows = q
+    ? await c.env.DB.prepare(sql + " WHERE u.username LIKE ? COLLATE NOCASE ORDER BY r.rating DESC LIMIT ?").bind("%" + q.replace(/[%_]/g, "") + "%", limit).all()
+    : await c.env.DB.prepare(sql + " ORDER BY r.rating DESC LIMIT ?").bind(limit).all();
+  return c.json({ players: rows.results });
+});
+
 // real per-category thread counts (for the forum category list)
 app.get("/api/forum/categories", async (c) => {
   const rows = await c.env.DB.prepare("SELECT category, COUNT(*) AS n FROM forum_threads GROUP BY category").all();
