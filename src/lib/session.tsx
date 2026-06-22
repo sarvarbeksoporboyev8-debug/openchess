@@ -7,6 +7,7 @@ interface SessionCtx {
   loading: boolean;
   login: (usernameOrEmail: string, password: string) => Promise<void>;
   register: (username: string, email: string, password: string) => Promise<void>;
+  social: (provider: "google" | "apple", idToken: string, name?: string) => Promise<void>;
   logout: () => Promise<void>;
   refresh: () => Promise<void>;
 }
@@ -32,9 +33,10 @@ export function SessionProvider({ children }: { children: ReactNode }) {
 
   const login = async (id: string, pw: string) => { const { user } = await api.login(id, pw); setUser(user); };
   const register = async (u: string, e: string, pw: string) => { const { user } = await api.register(u, e, pw); setUser(user); };
+  const social = async (provider: "google" | "apple", idToken: string, name?: string) => { const { user } = await api.social(provider, idToken, name); setUser(user); };
   const logout = async () => { await api.logout(); setUser(null); };
 
-  return <Ctx.Provider value={{ user, loading, login, register, logout, refresh }}>{children}</Ctx.Provider>;
+  return <Ctx.Provider value={{ user, loading, login, register, social, logout, refresh }}>{children}</Ctx.Provider>;
 }
 
 export function useSession() {

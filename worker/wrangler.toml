@@ -4,6 +4,18 @@ compatibility_date = "2024-09-23"
 compatibility_flags = ["nodejs_compat"]
 account_id = "3e68b38dd23202c2d7c2e0b637f5d87b"
 
+# Social sign-in — PUBLIC OAuth client IDs (the accepted ID-token audiences).
+# Not secrets. Reused from the Lilt GCP/Apple setup (project lilt-499607 /
+# Service ID com.sarvsop.lilt.web). For sign-in to work in the browser, the
+# OpenChess origin must be added to each client's allowed origins/return URLs:
+#   - Google: GCP console → that OAuth client → Authorized JavaScript origins
+#             add https://openchess.pages.dev
+#   - Apple:  Apple Developer → that Service ID → Web domains + Return URLs
+#             add openchess.pages.dev + https://openchess.pages.dev/
+[vars]
+GOOGLE_CLIENT_ID = "509139461607-u4pg57bm88vvt424gg43tgqsjn1b61ne.apps.googleusercontent.com"
+APPLE_CLIENT_ID = "com.sarvsop.lilt.web"
+
 # Cloudflare-native observability: persistent, searchable logs in the dashboard
 # (also `wrangler tail` for live tailing). No third-party service.
 [observability]

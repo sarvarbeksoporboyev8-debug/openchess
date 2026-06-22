@@ -50,6 +50,13 @@ export const api = {
     return r;
   },
   logout: async () => { const r = await req<{ ok: true }>("/api/auth/logout", { method: "POST" }); setToken(null); return r; },
+  // social sign-in (Google + Apple via ID token; no client secret)
+  socialConfig: () => req<{ google: string | null; apple: string | null }>("/api/auth/social/config"),
+  social: async (provider: "google" | "apple", idToken: string, name?: string) => {
+    const r = await req<{ user: User; token: string }>("/api/auth/social", { method: "POST", body: JSON.stringify({ provider, idToken, name }) });
+    setToken(r.token);
+    return r;
+  },
   profile: (username: string) => req<User & { recentGames: any[]; followers: number; following: number; isFollowing: boolean }>(`/api/users/${encodeURIComponent(username)}`),
   leaderboard: (category = "blitz", limit = 50) => req<{ category: string; players: any[] }>(`/api/leaderboard?category=${category}&limit=${limit}`),
   stats: () => req<{ members: number; gamesInPlay: number }>("/api/stats"),

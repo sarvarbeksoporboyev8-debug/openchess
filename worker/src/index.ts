@@ -8,6 +8,8 @@ import { CATEGORIES, applyRatings } from "./ratings";
 import { inflateRD } from "./glicko";
 import { ChessGame } from "../../src/engine/chess.js";
 import { decodeTcn } from "./tcn";
+import { verifySocialToken, OAuthError } from "./oauth";
+import type { SocialIdentity } from "./oauth";
 
 export interface Env {
   DB: D1Database;
@@ -17,6 +19,11 @@ export interface Env {
   RATE_LIMITER: DurableObjectNamespace;
   ARENA: DurableObjectNamespace;
   RL_OFF?: string; // "1" disables rate limiting (dev/CI only)
+  // social sign-in (public OAuth client IDs — the accepted ID-token audiences)
+  GOOGLE_CLIENT_ID?: string;
+  GOOGLE_CLIENT_IDS?: string; // optional comma-separated extra audiences (native apps)
+  APPLE_CLIENT_ID?: string;
+  APPLE_CLIENT_IDS?: string;
 }
 
 type Vars = { userId: number | null };
@@ -195,6 +202,75 @@ async function startSession(c: any, userId: number): Promise<string> {
   setCookie(c, "oc_session", token, { path: "/", httpOnly: true, sameSite: "None", secure: true, maxAge: SESSION_TTL_MS / 1000 });
   return token;
 }
+
+// --- social sign-in (Google + Apple) ---
+// which providers the client can show (public client IDs; null = not configured)
+app.get("/api/auth/social/config", (c) =>
+  c.json({ google: c.env.GOOGLE_CLIENT_ID || null, apple: c.env.APPLE_CLIENT_ID || null }));
+
+// a unique, valid OpenChess username derived from a social identity
+async function uniqueUsername(env: Env, identity: SocialIdentity, displayName: string): Promise<string> {
+  let base = (identity.email ? identity.email.split("@")[0] : "") || displayName || "player";
+  base = base.replace(/[^a-zA-Z0-9_]/g, "").slice(0, 16);
+  if (base.length < 3) base = "player";
+  for (let i = 0; i < 12; i++) {
+    const cand = i === 0 ? base : base.slice(0, 14) + Math.floor(1000 + Math.random() * 9000);
+    const taken = await env.DB.prepare("SELECT 1 FROM users WHERE username = ? COLLATE NOCASE").bind(cand).first();
+    if (!taken) return cand;
+  }
+  return base.slice(0, 9) + Date.now().toString().slice(-7);
+}
+
+// resolve the user row for a verified identity, linking or creating as needed
+async function resolveOrCreateSocialUser(env: Env, identity: SocialIdentity, displayName: string): Promise<number> {
+  const db = env.DB;
+  // 1. primary: the provider identity itself
+  const byOauth = await db.prepare("SELECT id FROM users WHERE oauth_provider = ? AND oauth_subject = ?").bind(identity.provider, identity.sub).first<{ id: number }>();
+  if (byOauth) return byOauth.id;
+  // 2. link a pre-existing account by VERIFIED email (password→social migration / cross-provider)
+  if (identity.email && identity.emailVerified) {
+    const byEmail = await db.prepare("SELECT id, oauth_provider FROM users WHERE email = ? COLLATE NOCASE").bind(identity.email).first<{ id: number; oauth_provider: string | null }>();
+    if (byEmail) {
+      if (byEmail.oauth_provider == null) await db.prepare("UPDATE users SET oauth_provider = ?, oauth_subject = ? WHERE id = ?").bind(identity.provider, identity.sub, byEmail.id).run();
+      return byEmail.id;
+    }
+  }
+  // 3. create. pw_hash/pw_salt are NOT NULL but unused for social users → '';
+  // synthesize a stable unique email when the provider withheld one (Apple "Hide My Email").
+  const email = identity.email || `${identity.provider}_${identity.sub}@social.openchess`;
+  const username = await uniqueUsername(env, identity, displayName);
+  const ts = now();
+  try {
+    const res = await db.prepare("INSERT INTO users (username, email, pw_hash, pw_salt, created_at, last_seen, oauth_provider, oauth_subject) VALUES (?,?,?,?,?,?,?,?)").bind(username, email, "", "", ts, ts, identity.provider, identity.sub).run();
+    const userId = res.meta.last_row_id as number;
+    await db.batch(CATEGORIES.map((cat) => db.prepare("INSERT INTO ratings (user_id, category, updated_at) VALUES (?,?,?)").bind(userId, cat, ts)));
+    return userId;
+  } catch (e: any) {
+    // concurrent first-sign-in race (UNIQUE on oauth pair or email) → re-resolve
+    const raced = await db.prepare("SELECT id FROM users WHERE oauth_provider = ? AND oauth_subject = ?").bind(identity.provider, identity.sub).first<{ id: number }>();
+    if (raced) return raced.id;
+    const racedEmail = await db.prepare("SELECT id FROM users WHERE email = ? COLLATE NOCASE").bind(email).first<{ id: number }>();
+    if (racedEmail) return racedEmail.id;
+    throw e;
+  }
+}
+
+app.post("/api/auth/social", async (c) => {
+  if (!(await rateOk(c, "social", 30, 600000))) return tooMany(c); // 30 / 10min / IP
+  const { provider, idToken, id_token, name } = await c.req.json().catch(() => ({}));
+  const prov = String(provider || "").toLowerCase();
+  const tok = String(idToken || id_token || "");
+  if (prov !== "google" && prov !== "apple") return c.json({ error: "unsupported provider" }, 422);
+  if (!tok || tok.length > 8192) return c.json({ error: "invalid identity token" }, 401);
+  let identity: SocialIdentity;
+  try { identity = await verifySocialToken(c.env, prov, tok); }
+  catch (e) { if (e instanceof OAuthError) return c.json({ error: e.code }, e.status as any); throw e; }
+  const displayName = String(identity.name || name || "").slice(0, 80);
+  const userId = await resolveOrCreateSocialUser(c.env, identity, displayName);
+  await c.env.DB.prepare("UPDATE users SET last_seen = ? WHERE id = ?").bind(now(), userId).run();
+  const token = await startSession(c, userId);
+  return c.json({ user: await publicUser(c.env, userId), token });
+});
 
 // --- profiles ---
 app.get("/api/users/:username", async (c) => {
