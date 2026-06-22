@@ -113,11 +113,12 @@ export default function InteractiveBoard(props: InteractiveBoardProps) {
       doMove(sel.current, sq);
       return;
     }
-    if (movable(sq)) {
+    const pc = board[sq];
+    if (pc && movable(sq)) {
       sel.current = sq;
       targets.current = getTargets(sq);
       const size = gridEl.current ? gridEl.current.clientWidth / 8 : 64;
-      drag.current = { sq, glyph: GLYPH[board[sq]!.toUpperCase()], white: colorOf(board[sq]!) === "w", x: e.clientX, y: e.clientY, size };
+      drag.current = { sq, glyph: GLYPH[pc.toUpperCase()], white: colorOf(pc) === "w", x: e.clientX, y: e.clientY, size };
       moved.current = false;
     } else {
       sel.current = null;

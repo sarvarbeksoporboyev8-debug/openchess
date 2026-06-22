@@ -94,6 +94,9 @@ export default function Home() {
       if (pollTimer.current) clearInterval(pollTimer.current);
     };
   }, []);
+  // refresh the live counters right after sign-in/out so the member count reflects
+  // this session's change without waiting for the next poll
+  useEffect(() => { api.stats().then(setStats).catch(() => {}); }, [user]);
 
   const clearSearch = () => {
     if (searchTimer.current) clearInterval(searchTimer.current);

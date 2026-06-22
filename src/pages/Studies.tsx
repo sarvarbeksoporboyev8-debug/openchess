@@ -42,34 +42,34 @@ interface Study {
 const CAT_COLORS: Record<string, string> = { Openings: "#86a25e", Endgames: "#6fa0c8", Classics: "#d8a35e", Strategy: "#bda1f7" };
 
 const INITIAL_STUDIES: Study[] = [
-  { id: "berlin", title: "The Berlin Defence: A Complete Repertoire", author: "the_professor", cat: "Openings", catColor: "#86a25e", chapters: 4, likes: 842, views: "12.4k", liked: false,
+  { id: "berlin", title: "The Berlin Defence: A Complete Repertoire", author: "OpenChess", cat: "Openings", catColor: "#86a25e", chapters: 4, likes: 0, views: "", liked: false,
     chaps: [
       { title: "Main line: 4.O-O Nxe4", line: ["e4", "e5", "Nf3", "Nc6", "Bb5", "Nf6", "O-O", "Nxe4", "d4", "Nd6", "Bxc6", "dxc6", "dxe5", "Nf5", "Qxd8+", "Kxd8"], comments: { 0: "The Ruy López begins. 1.e4 e5 2.Nf3 Nc6 3.Bb5 — the Spanish.", 5: "3...Nf6, the Berlin Defence — rock-solid and famously hard to crack.", 11: "After 7.Bxc6 dxc6 Black accepts doubled pawns for the bishop pair.", 14: "8.Qxd8+ Kxd8 enters the famous Berlin endgame: queens off, Black's king has lost castling but the structure is sound." } },
       { title: "Anti-Berlin: 4.d3", line: ["e4", "e5", "Nf3", "Nc6", "Bb5", "Nf6", "d3", "Bc5", "c3", "O-O", "O-O", "d6"], comments: { 6: "4.d3 sidesteps the endgame and keeps queens on for a slower game.", 10: "Both sides castle and prepare a classical maneuvering middlegame." } },
       { title: "The l'Hermet / 4...Bc5", line: ["e4", "e5", "Nf3", "Nc6", "Bb5", "Nf6", "O-O", "Bc5"], comments: { 7: "4...Bc5 is a sharp alternative to ...Nxe4, inviting tactical play." } },
       { title: "Endgame technique", line: ["e4", "e5", "Nf3", "Nc6", "Bb5", "Nf6", "O-O", "Nxe4", "d4", "Nd6", "Bxc6", "dxc6", "dxe5", "Nf5", "Qxd8+", "Kxd8", "Nc3", "Ke8", "h3", "h5"], comments: { 16: "9.Nc3 develops; Black untangles with ...Ke8 and ...h5 grabbing space.", 19: "The endgame is balanced — understanding the pawn structure is everything." } },
     ] },
-  { id: "najdorf", title: "Najdorf Sicilian: The English Attack", author: "g_pawnstorm", cat: "Openings", catColor: "#86a25e", chapters: 3, likes: 631, views: "9.1k", liked: false,
+  { id: "najdorf", title: "Najdorf Sicilian: The English Attack", author: "OpenChess", cat: "Openings", catColor: "#86a25e", chapters: 3, likes: 0, views: "", liked: false,
     chaps: [
       { title: "Main line 6.Be3 e5", line: ["e4", "c5", "Nf3", "d6", "d4", "cxd4", "Nxd4", "Nf6", "Nc3", "a6", "Be3", "e5", "Nb3", "Be6", "f3", "Be7"], comments: { 9: "5...a6 — the Najdorf, Black's most respected Sicilian.", 10: "6.Be3 signals the English Attack: f3, Qd2, O-O-O and a kingside pawn storm.", 11: "6...e5 strikes in the center, gaining space and the d4 square.", 14: "7.Nb3 retreats; 8.f3 prepares g4 and supports e4." } },
       { title: "6.Bg5 — the Classical", line: ["e4", "c5", "Nf3", "d6", "d4", "cxd4", "Nxd4", "Nf6", "Nc3", "a6", "Bg5", "e6", "f4", "Be7"], comments: { 10: "6.Bg5 pins the knight and aims for sharp f4 play.", 12: "7.f4 — the Najdorf's most theoretical battlegrounds begin here." } },
       { title: "Black's queenside play", line: ["e4", "c5", "Nf3", "d6", "d4", "cxd4", "Nxd4", "Nf6", "Nc3", "a6", "Be3", "e5", "Nb3", "Be6", "Qd2", "Nbd7"], comments: { 14: "8.Qd2 connects for queenside castling; Black plays ...Nbd7 and ...b5." } },
     ] },
-  { id: "qgd", title: "Queen's Gambit Declined for Black", author: "endgame_emma", cat: "Openings", catColor: "#86a25e", chapters: 2, likes: 408, views: "6.7k", liked: false,
+  { id: "qgd", title: "Queen's Gambit Declined for Black", author: "OpenChess", cat: "Openings", catColor: "#86a25e", chapters: 2, likes: 0, views: "", liked: false,
     chaps: [
       { title: "Orthodox: 5.Bg5 Be7", line: ["d4", "d5", "c4", "e6", "Nc3", "Nf6", "Bg5", "Be7", "e3", "O-O", "Nf3", "h6", "Bh4", "b6"], comments: { 6: "4.Bg5 — the Orthodox QGD, pinning the f6 knight.", 11: "...h6 puts the question to the bishop; 7.Bh4 keeps the pin.", 13: "...b6 prepares ...Bb7 for a solid, flexible setup." } },
       { title: "The Tartakower system", line: ["d4", "d5", "c4", "e6", "Nc3", "Nf6", "Bg5", "Be7", "e3", "O-O", "Nf3", "h6", "Bh4", "b6", "cxd5", "Nxd5"], comments: { 14: "8.cxd5 Nxd5 — the Tartakower, freeing Black's game with active pieces." } },
     ] },
-  { id: "immortal", title: "Anderssen's Immortal Game (1851)", author: "the_lucena", cat: "Classics", catColor: "#d8a35e", chapters: 1, likes: 1204, views: "31.2k", liked: false,
+  { id: "immortal", title: "Anderssen's Immortal Game (1851)", author: "OpenChess", cat: "Classics", catColor: "#d8a35e", chapters: 1, likes: 0, views: "", liked: false,
     chaps: [
       { title: "Anderssen vs Kieseritzky", line: ["e4", "e5", "f4", "exf4", "Bc4", "Qh4+", "Kf1", "b5", "Bxb5", "Nf6", "Nf3", "Qh6", "d3", "Nh5", "Nh4", "Qg5", "Nf5", "c6"], comments: { 0: "London, 1851. The most famous attacking game ever played — the Immortal Game.", 2: "3.f4 — the King's Gambit, the romantic era's calling card.", 5: "5...Qh4+ 6.Kf1 — White gives up castling for fast development and attack.", 7: "7...b5!? Black counter-gambits, but Anderssen ignores material for the initiative.", 16: "Anderssen will go on to sacrifice both rooks and the queen to deliver mate with minor pieces — chess immortality." } },
     ] },
-  { id: "caro", title: "Caro-Kann: The Advance Variation", author: "caro_kann_kid", cat: "Openings", catColor: "#86a25e", chapters: 2, likes: 356, views: "5.3k", liked: false,
+  { id: "caro", title: "Caro-Kann: The Advance Variation", author: "OpenChess", cat: "Openings", catColor: "#86a25e", chapters: 2, likes: 0, views: "", liked: false,
     chaps: [
       { title: "3.e5 Bf5 main line", line: ["e4", "c6", "d4", "d5", "e5", "Bf5", "Nf3", "e6", "Be2", "c5", "Be3", "Qb6"], comments: { 4: "3.e5 grabs space; the Advance is White's most ambitious try.", 5: "3...Bf5 — the whole point: Black develops the 'bad' bishop outside the chain.", 9: "...c5 strikes at White's center; the battle is over the d4 and e5 squares." } },
       { title: "Short System: 4.Nf3 e6 5.Be2", line: ["e4", "c6", "d4", "d5", "e5", "Bf5", "Nf3", "e6", "Be2", "Ne7", "O-O", "h6"], comments: { 8: "5.Be2 — Nigel Short's quiet, positional approach.", 9: "...Ne7 reroutes toward g6 or f5 to challenge White's space." } },
     ] },
-  { id: "endgames", title: "Essential Rook Endgames", author: "endgame_emma", cat: "Endgames", catColor: "#6fa0c8", chapters: 2, likes: 723, views: "14.8k", liked: false,
+  { id: "endgames", title: "Essential Rook Endgames", author: "OpenChess", cat: "Endgames", catColor: "#6fa0c8", chapters: 2, likes: 0, views: "", liked: false,
     chaps: [
       { title: "Lucena: building a bridge", line: [], fen: "2K5/2P1k3/8/8/8/8/r7/3R4 w - - 0 1", customLine: ["Rd4", "Ra1", "Kb7", "Rb1+", "Kc6", "Rc1+", "Kb6", "Rb1+", "Rb4"], comments: { 0: "The Lucena position — the fundamental winning method in rook endings.", 1: "1.Rd4! lifts the rook to the 4th rank to prepare the bridge.", 9: "5.Rb4! the bridge — the rook will block the checks and the pawn promotes." } },
       { title: "Philidor: the defensive draw", line: [], fen: "3k4/R7/4P3/3K4/8/8/8/5r2 b - - 0 1", customLine: ["Rf6", "e7", "Rf1"], comments: { 0: "The Philidor position — the key drawing method for the defender.", 1: "1...Rf6! keeps the rook on the 6th rank to stop the king's advance.", 2: "Once the pawn advances to the 6th, the rook swings behind for checks. A fortress draw." } },
@@ -276,7 +276,7 @@ export default function Studies() {
                   </div>
                   <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", padding: "10px 16px", borderTop: "1px solid rgba(255,255,255,.05)", marginTop: "auto" }}>
                     <span style={{ fontSize: 11.5, color: "#8a8a94", fontFamily: '"Geist Mono",monospace' }}>{s.chapters} chapters</span>
-                    <div style={{ display: "flex", alignItems: "center", gap: 12, fontSize: 11.5, color: "#8a8a94", fontFamily: '"Geist Mono",monospace' }}><span>♥ {s.likes}</span><span>{s.views} views</span></div>
+                    <div style={{ display: "flex", alignItems: "center", gap: 12, fontSize: 11.5, color: "#8a8a94", fontFamily: '"Geist Mono",monospace' }}><span>♥ {s.likes}</span>{s.views ? <span>{s.views} views</span> : null}</div>
                   </div>
                 </button>
               ))}

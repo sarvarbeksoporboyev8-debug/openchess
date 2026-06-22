@@ -35,13 +35,13 @@ const VARIANTS: Variant[] = [
   },
   {
     id: "kingofthehill", name: "King of the Hill", icon: "⛰", tagline: "March your king to the center to win.", players: 521, difficulty: 2,
-    fen: "rnbqkbnr/pppppppp/8/3PP3/3pp3/8/PPP2PPP/RNBQKBNR w KQkq - 0 1",
+    fen: "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
     intro: "An extra way to win: get your king safely to one of the four central squares (d4, e4, d5, e5). Suddenly the king is an attacker, and racing it to the hill becomes a real plan.",
     rules: ["Moving your king to d4, e4, d5 or e5 wins the game instantly.", "You still can't move into check — the king must reach the center safely.", "Normal checkmate also still wins, so you must juggle attack, defense, and the king-march."],
   },
   {
     id: "threecheck", name: "Three-check", icon: "✓", tagline: "Check the enemy king three times and win.", players: 612, difficulty: 2,
-    fen: "rnbqkbnr/pppp1ppp/8/4p3/4P3/5N2/PPPP1PPP/RNBQKB1R b KQkq - 1 2",
+    fen: "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
     intro: "Checkmate still wins — but so does delivering check three times. Every check counts, so even 'harmless' checks become precious, and exposed kings are far more dangerous.",
     rules: ["Give check three times (not necessarily in a row) and you win immediately.", "A double check counts as a single check toward the total.", "Because checks win games, kings get hunted early — opening sacrifices for a check sequence are common."],
   },

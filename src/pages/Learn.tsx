@@ -77,6 +77,11 @@ function fenIsValid(b: (string | null)[]): boolean {
 
 const randSquare = () => "abcdefgh"[(Math.random() * 8) | 0] + (1 + ((Math.random() * 8) | 0));
 
+// lesson completion persists locally per browser (real progress; empty for new users)
+const LESSON_KEY = "openchess:lessons";
+const loadDone = (): Record<string, boolean> => { try { return JSON.parse(localStorage.getItem(LESSON_KEY) || "{}") || {}; } catch { return {}; } };
+const saveDone = (d: Record<string, boolean>) => { try { localStorage.setItem(LESSON_KEY, JSON.stringify(d)); } catch {} };
+
 export default function Learn() {
   const [, force] = useReducer((n) => n + 1, 0);
   const refresh = force;
@@ -85,7 +90,8 @@ export default function Learn() {
   const view = useRef<View>("list");
   const lessonTitle = useRef<string | null>(null);
   const lessonStep = useRef(0);
-  const doneSet = useRef<Record<string, boolean>>({});
+  // real, persisted lesson completion (starts empty for a new user — no fake progress)
+  const doneSet = useRef<Record<string, boolean>>(loadDone());
 
   const coordState = useRef<CoordState>("idle");
   const coordTarget = useRef("");
@@ -122,9 +128,9 @@ export default function Learn() {
   const lessonNext = () => { const steps = LESSONS[lessonTitle.current!] || []; lessonStep.current = Math.min(steps.length - 1, lessonStep.current + 1); refresh(); };
   const lessonPrev = () => { lessonStep.current = Math.max(0, lessonStep.current - 1); refresh(); };
   const lessonGoto = (i: number) => { lessonStep.current = i; refresh(); };
-  const completeLesson = () => { doneSet.current[lessonTitle.current!] = true; view.current = "list"; refresh(); };
+  const completeLesson = () => { doneSet.current[lessonTitle.current!] = true; saveDone(doneSet.current); view.current = "list"; refresh(); };
   const continueLearning = () => {
-    for (const [, , , , , stages] of CHAPTERS) for (const [title, status] of stages) { const done = status === "done" || doneSet.current[title]; if (!done) { openLesson(title); return; } }
+    for (const [, , , , , stages] of CHAPTERS) for (const [title] of stages) { if (!doneSet.current[title]) { openLesson(title); return; } }
     openLesson("How the rook moves");
   };
 
@@ -208,13 +214,17 @@ function Lessons({ doneSet, openLesson, continueLearning }: { doneSet: Record<st
     locked: ["🔒", "#6a6a74", "rgba(255,255,255,.05)"],
   };
 
+  // status is DERIVED from real completion: done lessons are done; the first not-done
+  // (in global order) is "current"; everything after it is "locked" (sequential unlock)
+  let currentTitle: string | null = null;
+  for (const [, , , , , stages] of CHAPTERS) { for (const [t] of stages) { if (!doneSet[t]) { currentTitle = t; break; } } if (currentTitle) break; }
+
   const chapters = CHAPTERS.map(([icon, iconBg, iconCol, title, subtitle, stages]) => {
     let done = 0;
-    const st = stages.map(([stTitle, rawStatus, meta], i) => {
-      const status = doneSet[stTitle] ? "done" : rawStatus;
-      if (status === "done") done++;
+    const st = stages.map(([stTitle, , meta], i) => {
+      const status = doneSet[stTitle] ? "done" : stTitle === currentTitle ? "current" : "locked";
+      if (status === "done") { done++; completed++; }
       totalStages++;
-      if (status === "done") completed++;
       return { title: stTitle, meta, num: i + 1, status, openLesson };
     });
     return { icon, iconBg, iconCol, title, subtitle, done, total: stages.length, stages: st };

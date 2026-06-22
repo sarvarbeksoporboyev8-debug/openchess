@@ -114,6 +114,15 @@ async function publicUser(env: Env, id: number) {
   return { ...u, ratings: r };
 }
 
+// self serializer — publicUser + the account email (for register/login/social/me so
+// Settings shows the real email immediately, before any /api/me refresh)
+async function selfUser(env: Env, id: number) {
+  const u = await publicUser(env, id);
+  if (!u) return null;
+  const e = await env.DB.prepare("SELECT email FROM users WHERE id = ?").bind(id).first<{ email: string }>();
+  return { ...u, email: e?.email };
+}
+
 // --- health ---
 app.get("/api/health", (c) => c.json({ ok: true, ts: now() }));
 
@@ -147,7 +156,7 @@ app.post("/api/auth/register", async (c) => {
   await c.env.DB.batch(stmts);
 
   const token = await startSession(c, userId);
-  return c.json({ user: await publicUser(c.env, userId), token }, 201);
+  return c.json({ user: await selfUser(c.env, userId), token }, 201);
 });
 
 app.post("/api/auth/login", async (c) => {
@@ -161,7 +170,7 @@ app.post("/api/auth/login", async (c) => {
   if (!(await verifyPassword(password, u.pw_hash, u.pw_salt))) return c.json({ error: "invalid credentials" }, 401);
   await c.env.DB.prepare("UPDATE users SET last_seen = ? WHERE id = ?").bind(now(), u.id).run();
   const token = await startSession(c, u.id);
-  return c.json({ user: await publicUser(c.env, u.id), token });
+  return c.json({ user: await selfUser(c.env, u.id), token });
 });
 
 app.post("/api/auth/logout", async (c) => {
@@ -269,7 +278,7 @@ app.post("/api/auth/social", async (c) => {
   const userId = await resolveOrCreateSocialUser(c.env, identity, displayName);
   await c.env.DB.prepare("UPDATE users SET last_seen = ? WHERE id = ?").bind(now(), userId).run();
   const token = await startSession(c, userId);
-  return c.json({ user: await publicUser(c.env, userId), token });
+  return c.json({ user: await selfUser(c.env, userId), token });
 });
 
 // --- profiles ---
