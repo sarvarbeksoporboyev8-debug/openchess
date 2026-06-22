@@ -12,6 +12,7 @@ export interface User {
   avatar_key: string | null;
   created_at: number;
   ratings: Ratings;
+  email?: string; // only present on /api/me (the authenticated self), never public profiles
 }
 
 // session token (Bearer) — survives across origins where cookies can't

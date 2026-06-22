@@ -4,6 +4,7 @@
 // under "openchess:settings" (hydrated on mount, written back on any change).
 import { CSSProperties, useState } from "react";
 import Board from "../components/Board";
+import { useSession } from "../lib/session";
 import { color, font } from "../theme/tokens";
 
 type Section = "board" | "sound" | "play" | "notifications" | "privacy" | "account";
@@ -305,9 +306,9 @@ function GenericSection({
   toggleGeneric: <G extends keyof Generic, K extends keyof Generic[G]>(grp: G, k: K) => void;
   setGenericVal: <G extends keyof Generic, K extends keyof Generic[G]>(grp: G, k: K, v: Generic[G][K]) => void;
 }) {
+  const { user, logout } = useSession();
   let genericTitle = "";
   let genericGroups: Group[] = [];
-  let showDanger = false;
 
   const tog = <G extends keyof Generic, K extends keyof Generic[G]>(grp: G, k: K, label: string, desc: string): Row =>
     ({ label, desc, kind: "toggle", on: !!generic[grp][k], onClick: () => toggleGeneric(grp, k) });
@@ -351,19 +352,18 @@ function GenericSection({
     ] }];
   } else if (section === "account") {
     genericTitle = "Account";
-    genericGroups = [
-      { title: "Profile", rows: [
-        val("Username", "Your public display name", "alex_knight"),
-        val("Email", "Used for sign-in and recovery", "alex@example.com"),
-        val("Country", "Shown on your profile", "United States"),
-        val("Member since", "Account creation date", "March 2021"),
-      ] },
-      { title: "Security", rows: [
-        tog("account", "twoFA", "Two-factor authentication", "Add an extra layer of security"),
-        val("Change password", "Update your sign-in password", "••••••••"),
-      ] },
-    ];
-    showDanger = true;
+    // Real account data, gated behind auth — never show a fabricated email or a
+    // destructive "close account" control to a logged-out (or any) visitor.
+    if (!user) {
+      genericGroups = [{ title: "Account", rows: [val("Not signed in", "Sign in to view and manage your account", "—")] }];
+    } else {
+      genericGroups = [{ title: "Profile", rows: [
+        val("Username", "Your public display name", user.username),
+        val("Email", "Used for sign-in and recovery", user.email || "—"),
+        val("Country", "Shown on your profile", user.country || "—"),
+        val("Member since", "Account creation date", new Date(user.created_at).toLocaleDateString(undefined, { year: "numeric", month: "short" })),
+      ] }];
+    }
   }
 
   const selBtn = (active: boolean): CSSProperties => ({
@@ -398,13 +398,13 @@ function GenericSection({
           ))}
         </div>
       ))}
-      {showDanger && (
-        <div style={{ background: "rgba(200,90,80,.06)", border: "1px solid rgba(200,90,80,.2)", borderRadius: 16, padding: "16px 17px", display: "flex", alignItems: "center", gap: 14, flexWrap: "wrap" }}>
+      {section === "account" && user && (
+        <div style={{ background: "#1c1c23", border: "1px solid rgba(255,255,255,.06)", borderRadius: 16, padding: "16px 17px", display: "flex", alignItems: "center", gap: 14, flexWrap: "wrap" }}>
           <div style={{ flex: 1, minWidth: 200 }}>
-            <div style={{ fontSize: 14, fontWeight: 700, color: "#e0726a" }}>Close account</div>
-            <div style={{ fontSize: 12.5, color: "#9a9aa6" }}>Permanently delete your account and all data.</div>
+            <div style={{ fontSize: 14, fontWeight: 700 }}>Sign out</div>
+            <div style={{ fontSize: 12.5, color: "#9a9aa6" }}>End your session on this device.</div>
           </div>
-          <button style={{ height: 38, padding: "0 16px", borderRadius: 10, background: "rgba(200,90,80,.14)", border: "1px solid rgba(200,90,80,.3)", color: "#e0726a", fontWeight: 600, fontSize: 13, cursor: "pointer" }}>Close account</button>
+          <button onClick={() => logout()} style={{ height: 38, padding: "0 16px", borderRadius: 10, background: "#26262f", border: "1px solid rgba(255,255,255,.08)", color: "#d7d7dd", fontWeight: 600, fontSize: 13, cursor: "pointer" }}>Log out</button>
         </div>
       )}
     </>

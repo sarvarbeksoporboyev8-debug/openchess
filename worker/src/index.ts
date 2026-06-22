@@ -180,7 +180,11 @@ app.post("/api/auth/logout-all", async (c) => {
 app.get("/api/me", async (c) => {
   const id = c.get("userId");
   if (!id) return c.json({ user: null });
-  return c.json({ user: await publicUser(c.env, id) });
+  const u = await publicUser(c.env, id);
+  // include the email ONLY on this authenticated self endpoint (never on the public
+  // profile serializer) so Settings can show the real address
+  const e = await c.env.DB.prepare("SELECT email FROM users WHERE id = ?").bind(id).first<{ email: string }>();
+  return c.json({ user: u ? { ...u, email: e?.email } : null });
 });
 
 async function startSession(c: any, userId: number): Promise<string> {

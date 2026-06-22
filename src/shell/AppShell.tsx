@@ -1,5 +1,5 @@
 // App shell — header + primary nav, ported from Home.dc.html.
-import { Suspense, useState } from "react";
+import { Suspense, useEffect, useState } from "react";
 import { Link, NavLink, Outlet, useLocation } from "react-router-dom";
 import { primaryNav } from "./nav";
 import { color, font, gradient } from "../theme/tokens";
@@ -12,6 +12,16 @@ export default function AppShell() {
   const { user, logout } = useSession();
   const [showAuth, setShowAuth] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
+  const [navOpen, setNavOpen] = useState(false);
+  // collapse the primary nav into a hamburger on narrow screens (previously the nav
+  // was a hidden-scroll row, so most links were unreachable/undiscoverable on mobile)
+  const [isMobile, setIsMobile] = useState(typeof window !== "undefined" && window.innerWidth < 880);
+  useEffect(() => {
+    const onResize = () => setIsMobile(window.innerWidth < 880);
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, []);
+  useEffect(() => { setNavOpen(false); }, [loc.pathname]); // close the mobile menu on navigation
   return (
     <div style={{ minHeight: "100vh", display: "flex", flexDirection: "column", background: color.bg }}>
       <header
@@ -49,30 +59,25 @@ export default function AppShell() {
           <span style={{ fontWeight: 800, fontSize: 18, letterSpacing: "-.02em" }}>OpenChess</span>
         </Link>
 
-        <nav style={{ display: "flex", gap: 1, overflowX: "auto", scrollbarWidth: "none" }}>
-          {primaryNav.map((item) => {
-            const active = item.path === "/" ? loc.pathname === "/" : loc.pathname.startsWith(item.path);
-            return (
-              <NavLink
-                key={item.path}
-                to={item.path}
-                className="ocnav"
-                style={{
-                  padding: "8px 13px",
-                  borderRadius: 9,
-                  fontSize: 14,
-                  fontWeight: 600,
-                  whiteSpace: "nowrap",
-                  color: active ? color.text : color.textDim,
-                  background: active ? color.accentSoft : "transparent",
-                  transition: "all .12s",
-                }}
-              >
-                {item.label}
-              </NavLink>
-            );
-          })}
-        </nav>
+        {isMobile ? (
+          <button onClick={() => setNavOpen((v) => !v)} aria-label="Menu" style={{ width: 38, height: 38, borderRadius: 9, display: "flex", alignItems: "center", justifyContent: "center", color: color.text, fontSize: 20, background: color.raised, border: `1px solid ${color.border}` }}>☰</button>
+        ) : (
+          <nav style={{ display: "flex", gap: 1, overflowX: "auto", scrollbarWidth: "none" }}>
+            {primaryNav.map((item) => {
+              const active = item.path === "/" ? loc.pathname === "/" : loc.pathname.startsWith(item.path);
+              return (
+                <NavLink
+                  key={item.path}
+                  to={item.path}
+                  className="ocnav"
+                  style={{ padding: "8px 13px", borderRadius: 9, fontSize: 14, fontWeight: 600, whiteSpace: "nowrap", color: active ? color.text : color.textDim, background: active ? color.accentSoft : "transparent", transition: "all .12s" }}
+                >
+                  {item.label}
+                </NavLink>
+              );
+            })}
+          </nav>
+        )}
 
         <div style={{ marginLeft: "auto", display: "flex", alignItems: "center", gap: 8, flexShrink: 0 }}>
           <button
@@ -110,6 +115,19 @@ export default function AppShell() {
           )}
         </div>
       </header>
+
+      {isMobile && navOpen && (
+        <div style={{ position: "sticky", top: 58, zIndex: 29, background: color.surfaceAlt, borderBottom: `1px solid ${color.border}`, padding: 8, display: "flex", flexDirection: "column", gap: 2, boxShadow: "0 12px 30px rgba(0,0,0,.4)" }}>
+          {primaryNav.map((item) => {
+            const active = item.path === "/" ? loc.pathname === "/" : loc.pathname.startsWith(item.path);
+            return (
+              <NavLink key={item.path} to={item.path} onClick={() => setNavOpen(false)} style={{ padding: "11px 13px", borderRadius: 9, fontSize: 15, fontWeight: 600, color: active ? color.text : color.textDim, background: active ? color.accentSoft : "transparent" }}>
+                {item.label}
+              </NavLink>
+            );
+          })}
+        </div>
+      )}
 
       <Suspense fallback={<div style={{ flex: 1, display: "flex", alignItems: "center", justifyContent: "center", color: color.textMute, padding: 48 }}>Loading…</div>}>
         <Outlet />

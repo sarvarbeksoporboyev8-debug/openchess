@@ -2,7 +2,7 @@
 // All state comes from the GameRoom DO over WebSocket; the local ChessGame is
 // rebuilt from the server FEN purely for rendering + legal-move generation on input.
 import { CSSProperties, useEffect, useReducer, useRef } from "react";
-import { useParams, useSearchParams, Link } from "react-router-dom";
+import { useParams, useSearchParams, useNavigate, Link } from "react-router-dom";
 import InteractiveBoard from "../components/InteractiveBoard";
 import { ChessGame } from "../engine/chess";
 import { GameSocket, LiveState } from "../lib/online";
@@ -14,6 +14,7 @@ type Side = "w" | "b";
 
 export default function OnlineGame() {
   const { gameId } = useParams();
+  const navigate = useNavigate();
   const [sp] = useSearchParams();
   const { user } = useSession();
   const [, force] = useReducer((n) => n + 1, 0);
@@ -42,6 +43,7 @@ export default function OnlineGame() {
   // local clock smoothing
   const clockBase = useRef<{ w: number; b: number }>({ w: 0, b: 0 });
   const clockStamp = useRef<number>(0);
+  const notFound = useRef(false);
 
   useEffect(() => {
     if (!gameId) return;
@@ -49,6 +51,7 @@ export default function OnlineGame() {
     const role = spectator ? "spectator" : myColor === "w" ? "white" : "black";
     sock.current = new GameSocket(gameId, role, name, tc, {
       onState: (s, srvRole) => {
+        notFound.current = false;
         // adopt the server's authoritative seat; warn if we expected to play but got spectator
         if (srvRole && roleRef.current !== srvRole) {
           if (srvRole === "spectator" && sp.get("color")) { toast.current = "Seat not confirmed — spectating"; setTimeout(() => { toast.current = ""; force(); }, 2500); }
@@ -64,8 +67,11 @@ export default function OnlineGame() {
       onReject: (r) => { toast.current = r; force(); setTimeout(() => { toast.current = ""; force(); }, 1500); },
       onRating: (d) => { ratingDelta.current = d; force(); },
     }, rated, tid);
+    // if no game state arrives, the game doesn't exist / is unreachable — stop the
+    // reconnect loop and show a real "not found" state instead of hanging forever
+    const fail = setTimeout(() => { if (!state.current) { notFound.current = true; sock.current?.close(); force(); } }, 8000);
     const tick = setInterval(force, 250);
-    return () => { sock.current?.close(); clearInterval(tick); };
+    return () => { sock.current?.close(); clearInterval(tick); clearTimeout(fail); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [gameId]);
 
@@ -85,6 +91,15 @@ export default function OnlineGame() {
   const s = state.current;
   const g = game.current;
   if (!s || !g) {
+    if (notFound.current) {
+      return (
+        <main style={{ flex: 1, display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", gap: 14, padding: 24, textAlign: "center" }}>
+          <div style={{ fontSize: 18, fontWeight: 700 }}>Game not found</div>
+          <div style={{ fontSize: 13.5, color: color.textMute, maxWidth: 360 }}>This game doesn't exist or is no longer available.</div>
+          <button onClick={() => navigate("/")} style={{ padding: "10px 18px", borderRadius: 10, background: "linear-gradient(140deg,#bda1f7,#9a73ef)", color: "#1a1024", fontWeight: 700, fontSize: 14 }}>Back to lobby</button>
+        </main>
+      );
+    }
     return <main style={{ flex: 1, display: "flex", alignItems: "center", justifyContent: "center", color: color.textMute }}>Connecting to game…</main>;
   }
 
