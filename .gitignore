@@ -4,6 +4,7 @@ dist
 *.local
 .env
 .env.*
+!.env.example
 .dev.vars
 worker/.dev.vars
 worker/backups
